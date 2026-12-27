@@ -296,11 +296,11 @@ void font12_draw_centered(gfxScreen_t screen, int x, int y, int w, int h, u32 co
 
 void fb_draw_topbar_status(bool mcu_ready) {
     u8 bat = 0;
-    bool chg = false;
+    u8 chg = 0;
     if (mcu_ready) {
         MCUHWC_GetBatteryLevel(&bat);
-        MCURTC_GetChargingState(&chg);
     }
+    PTMU_GetBatteryChargeState(&chg);
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
     char rt[32];
@@ -308,8 +308,8 @@ void fb_draw_topbar_status(bool mcu_ready) {
         snprintf(rt, sizeof(rt), "%02d:%02d %u%%%s",
                  tm ? tm->tm_hour : 0, tm ? tm->tm_min : 0, (unsigned)bat, chg ? "+" : "");
     } else {
-        snprintf(rt, sizeof(rt), "%02d:%02d",
-                 tm ? tm->tm_hour : 0, tm ? tm->tm_min : 0);
+        snprintf(rt, sizeof(rt), "%02d:%02d%s",
+                 tm ? tm->tm_hour : 0, tm ? tm->tm_min : 0, chg ? "+" : "");
     }
     int tw = font12_measure_text(rt);
     int tx = 392 - tw;
