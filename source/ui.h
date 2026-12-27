@@ -17,25 +17,55 @@ typedef enum {
     UI_LOG_ERR  = 3
 } UiLogLevel;
 
-void ui_init(void);
+typedef enum {
+    UI_ACT_NONE    = 0,
+    UI_ACT_APPLY   = 1,
+    UI_ACT_NEW     = 2,
+    UI_ACT_EDIT    = 3,
+    UI_ACT_IMPORT  = 4,
+    UI_ACT_BACKUP  = 5,
+    UI_ACT_RESTORE = 6
+} UiTouchAction;
+
+void ui_init(bool mcu_ready);
 void ui_log(UiLogLevel level, const char *fmt, ...);
 
-/* Render top screen (profile list + live status) and bottom screen (details + keys + log). */
+/* Draw one frame to BOTH top & bottom backbuffers and swap (call on dirty > 0). */
 void ui_render(const WifiProfileList *list,
                int selected,
                const WifiConnectReport *net,
                const char *cfg_svc,
                bool backup_exists,
-               const char *busy_banner);
+               const char *busy_banner,
+               float busy_progress);
 
-/* Interactive confirmation dialog on bottom screen (A = confirm, B = cancel). */
-bool ui_confirm(const char *title, const char *line1, const char *line2);
+/* Draw to BOTH front and back buffers (2 frames) before a blocking operation. */
+void ui_render_sync(const WifiProfileList *list,
+                    int selected,
+                    const WifiConnectReport *net,
+                    const char *cfg_svc,
+                    bool backup_exists,
+                    const char *busy_banner,
+                    float busy_progress);
 
-/* Interactive profile creation/editing wizard using 3DS swkbd (full UTF-8 preserved).
- * If is_edit is false, initializes defaults first. Returns true if user confirmed Save. */
-bool ui_run_profile_editor(WifiProfile *profile, bool is_edit);
+/* Hit-test bottom screen touch coordinates against main screen buttons. */
+UiTouchAction ui_hit_test_main(int tx, int ty);
 
-/* Safe ASCII-console display formatting for UTF-8 strings (never alters underlying bytes). */
-void ui_format_console_utf8(const uint8_t *utf8, size_t len, char *out, size_t out_sz);
+/* Modal confirmation dialog (keeps top screen rendered to prevent flicker). */
+bool ui_confirm(const WifiProfileList *list,
+                int selected,
+                const WifiConnectReport *net,
+                const char *cfg_svc,
+                bool backup_exists,
+                const char *title,
+                const char *line1,
+                const char *line2,
+                bool danger);
+
+/* Interactive UTF-8 swkbd profile editor (keeps both screens synced & flicker-free). */
+bool ui_run_profile_editor(WifiProfile *profile,
+                           bool is_edit,
+                           const char *cfg_svc,
+                           bool backup_exists);
 
 #endif /* UI_H */

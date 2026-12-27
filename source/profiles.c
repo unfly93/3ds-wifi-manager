@@ -255,7 +255,7 @@ static void populate_sample_profiles(WifiProfileList *list) {
 
     /* UTF-8 Chinese SSID example: "\xE5\xAE\xA2\xE5\x8E\x85WiFi" ("客厅WiFi") */
     profiles_init_default(&p);
-    snprintf(p.name, sizeof(p.name), "Chinese SSID Demo");
+    snprintf(p.name, sizeof(p.name), "\xE5\xAE\xA2\xE5\x8E\x85 Wi-Fi (\xE4\xB8\xAD\xE6\x96\x87\xE7\xA4\xBA\xE4\xBE\x8B)");
     const char *ssid2 = "\xE5\xAE\xA2\xE5\x8E\x85WiFi";
     p.ssid_len = (uint8_t)strlen(ssid2);
     memcpy(p.ssid, ssid2, p.ssid_len + 1);

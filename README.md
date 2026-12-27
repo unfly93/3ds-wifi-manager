@@ -11,16 +11,19 @@
 
 ```text
 3ds-wifi-manager/
-├── Makefile                # 构建 .3dsx 与 .cia（自动检测 makerom / bannertool）
-├── app.rsf                 # CIA 打包配置（声明 cfg:i / cfg:s / ac:u / ac:i / ptm:u / soc:U 等）
+├── Makefile                # 构建 .3dsx 与 .cia（自动打包 romfs 与 makerom / bannertool）
+├── app.rsf                 # CIA 打包配置（声明 cfg:i / cfg:s / ac:u / ac:i / ptm:u / mcu::HWC / RomFs）
+├── romfs/
+│   └── font12.bin          # 12px 全中英文 UTF-8 点阵字库（原生渲染中文界面与中文 SSID）
 ├── README.md               # 使用与技术说明
 └── source/
-    ├── main.c              # 入口、服务初始化、主循环与按键分发
+    ├── main.c              # 入口、服务初始化、双缓冲防闪屏主循环、触摸与按键分发
+    ├── font12.h / .c       # 帧缓冲图形绘制原语、12px UTF-8 字体渲染、顶栏时钟电量
     ├── wifi_cfg.h / .c     # 0x00080002 结构体映射、cfg:i/cfg:s IPC、CRC-16、备份恢复与 AC 热重连
     ├── pbkdf2.h / .c       # 内置 FIPS 180-4 SHA-1 / RFC 2104 HMAC-SHA1 / RFC 2898 PBKDF2-HMAC-SHA1
     ├── profiles.h / .c     # SD 卡 JSON 配置库读写、校验与 IPv4/加密类型映射
     ├── cJSON.h / .c        # 内置单文件轻量 JSON 解析与 UTF-8 原样序列化库
-    └── ui.h / .c           # 轻量双屏控制台 UI、日志缓冲与 swkbd UTF-8 配置编辑器
+    └── ui.h / .c           # 3DSDrop 风格深色卡片双屏 UI、触摸按钮与 swkbd UTF-8 配置编辑器
 ```
 
 ---
