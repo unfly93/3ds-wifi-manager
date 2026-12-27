@@ -276,10 +276,20 @@ bool profiles_validate(const WifiProfile *p, char *err_buf, size_t err_sz) {
             return false;
         }
     } else if (wifi_security_is_wep(p->security)) {
-        if (pass_len != 5 && pass_len != 10 &&
-            pass_len != 13 && pass_len != 26 &&
-            pass_len != 16 && pass_len != 32) {
-            set_err(err_buf, err_sz, "WEP 密钥长度需为 5/10/13/26/16/32");
+        bool wep_ok = false;
+        const char *wep_msg = "WEP 密钥长度无效";
+        if (p->security == WIFI_SEC_WEP_64) {
+            wep_ok  = (pass_len == 5 || pass_len == 10);
+            wep_msg = "WEP-64 密钥需 5 个字符或 10 位十六进制";
+        } else if (p->security == WIFI_SEC_WEP_128) {
+            wep_ok  = (pass_len == 13 || pass_len == 26);
+            wep_msg = "WEP-128 密钥需 13 个字符或 26 位十六进制";
+        } else {
+            wep_ok  = (pass_len == 16 || pass_len == 32);
+            wep_msg = "WEP-152 密钥需 16 个字符或 32 位十六进制";
+        }
+        if (!wep_ok) {
+            set_err(err_buf, err_sz, wep_msg);
             return false;
         }
     }

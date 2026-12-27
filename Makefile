@@ -8,7 +8,7 @@ SOURCES    := source
 ROMFS      := romfs
 
 APP_TITLE  := 3DS Wi-Fi Manager
-APP_DESC   := Unlimited UTF-8 Wi-Fi Profile Manager (Slot 3)
+APP_DESC   := Unlimited UTF-8 Wi-Fi Manager for 3DS
 APP_AUTHOR := 3ds-homebrew
 
 include $(DEVKITARM)/3ds_rules

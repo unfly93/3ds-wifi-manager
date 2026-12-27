@@ -174,7 +174,6 @@ Result wifi_slot_apply_and_commit(int slot_idx, const WifiProfile *profile);
 Result wifi_slot_apply_dns_commit(int slot_idx, const DnsPreset *dns);
 Result wifi_slots_apply_dns_all(const DnsPreset *dns, int *out_updated);
 Result wifi_slot_clear_commit(int slot_idx);
-Result wifi_slot_swap_nand(int slot_a, int slot_b);
 Result wifi_slot_import_profile(int slot_idx, WifiProfile *out_profile);
 void   wifi_slots_load_all(WifiSlotSummary slots[WIFI_SLOT_COUNT]);
 

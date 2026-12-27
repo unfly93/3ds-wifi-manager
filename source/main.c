@@ -4,41 +4,172 @@
 #include "wifi_cfg.h"
 #include <3ds.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+/* ============================================================================
+ * Compact unified Wi-Fi list
+ *   Position 1..3  -> NAND slots 1..3 (after any layout commit)
+ *   Position 4+    -> SD backups stored in profiles.json
+ * Entries carry their *actual* NAND slot (or -1). After startup the list may contain
+ * "holes" (e.g. slot 1 + slot 3 configured); the first move / delete / new / copy compacts it.
+ * ============================================================================ */
 typedef struct {
-    WifiProfileList   profiles;     /* SD overflow/backup profiles (unified rows 3+) */
+    UiEntry *items;
+    int      count;
+    int      cap;
+} EntryVec;
+
+typedef struct {
+    EntryVec          ev;
+    EntryVec          snap;          /* snapshot taken when entering move mode */
+    int               snap_selected;
+    bool              moving;
     DnsPresetList     dns_presets;
-    WifiSlotSummary   slots[WIFI_SLOT_COUNT];
+    WifiSlotSummary   slots[WIFI_SLOT_COUNT]; /* real NAND snapshot */
     WifiConnectReport net;
-    int               selected_row; /* 0..2 = NAND Slots 1..3, 3+ = SD profiles */
-    int               target_slot;  /* 0..2, defaults to 2 (Slot 3) */
+    int               selected;
     u64               last_draw_ms;
     int               connecting_slot;
 } AppCtx;
 
-static int total_unified_rows(const AppCtx *ctx) {
-    return WIFI_SLOT_COUNT + (int)ctx->profiles.count;
+static void ev_init(EntryVec *v) {
+    v->items = NULL;
+    v->count = 0;
+    v->cap   = 0;
 }
 
-static void clamp_selected_row(AppCtx *ctx) {
-    int tot = total_unified_rows(ctx);
-    if (ctx->selected_row < 0) ctx->selected_row = 0;
-    if (ctx->selected_row >= tot) ctx->selected_row = tot - 1;
+static void ev_free(EntryVec *v) {
+    free(v->items);
+    ev_init(v);
 }
+
+static bool ev_reserve(EntryVec *v, int need) {
+    if (need <= v->cap) return true;
+    int new_cap = v->cap ? v->cap * 2 : 16;
+    while (new_cap < need) new_cap *= 2;
+    UiEntry *ni = (UiEntry *)realloc(v->items, (size_t)new_cap * sizeof(UiEntry));
+    if (!ni) return false;
+    v->items = ni;
+    v->cap   = new_cap;
+    return true;
+}
+
+static bool ev_push(EntryVec *v, const WifiProfile *p, int slot) {
+    if (!ev_reserve(v, v->count + 1)) return false;
+    v->items[v->count].profile = *p;
+    v->items[v->count].slot    = slot;
+    v->count++;
+    return true;
+}
+
+static void ev_remove(EntryVec *v, int idx) {
+    if (idx < 0 || idx >= v->count) return;
+    if (idx + 1 < v->count) {
+        memmove(&v->items[idx], &v->items[idx + 1], (size_t)(v->count - idx - 1) * sizeof(UiEntry));
+    }
+    v->count--;
+}
+
+/* Replace dst contents with a copy of src. */
+static bool ev_copy(EntryVec *dst, const EntryVec *src) {
+    if (!ev_reserve(dst, src->count > 0 ? src->count : 1)) return false;
+    if (src->count > 0) memcpy(dst->items, src->items, (size_t)src->count * sizeof(UiEntry));
+    dst->count = src->count;
+    return true;
+}
+
+/* Cyclic move of one entry up (dir<0) or down (dir>0); returns the entry's new index. */
+static int ev_move_cyclic(EntryVec *v, int idx, int dir) {
+    if (v->count < 2 || idx < 0 || idx >= v->count) return idx;
+    UiEntry tmp = v->items[idx];
+    if (dir > 0) {
+        if (idx == v->count - 1) {
+            memmove(&v->items[1], &v->items[0], (size_t)(v->count - 1) * sizeof(UiEntry));
+            v->items[0] = tmp;
+            return 0;
+        }
+        v->items[idx]     = v->items[idx + 1];
+        v->items[idx + 1] = tmp;
+        return idx + 1;
+    }
+    if (idx == 0) {
+        memmove(&v->items[0], &v->items[1], (size_t)(v->count - 1) * sizeof(UiEntry));
+        v->items[v->count - 1] = tmp;
+        return v->count - 1;
+    }
+    v->items[idx]     = v->items[idx - 1];
+    v->items[idx - 1] = tmp;
+    return idx - 1;
+}
+
+/* Semantic equality of the fields that are actually stored in a NAND slot. */
+static bool profile_equal(const WifiProfile *a, const WifiProfile *b) {
+    if (a->ssid_len != b->ssid_len || memcmp(a->ssid, b->ssid, a->ssid_len) != 0) return false;
+    if (a->security != b->security) return false;
+    if (a->security != WIFI_SEC_OPEN && strcmp(a->password, b->password) != 0) return false;
+    if (a->dhcp != b->dhcp) return false;
+    if (!a->dhcp && (memcmp(a->ip, b->ip, 4) != 0 ||
+                     memcmp(a->subnet, b->subnet, 4) != 0 ||
+                     memcmp(a->gateway, b->gateway, 4) != 0)) return false;
+    if (a->auto_dns != b->auto_dns) return false;
+    if (!a->auto_dns && (memcmp(a->dns1, b->dns1, 4) != 0 ||
+                         memcmp(a->dns2, b->dns2, 4) != 0)) return false;
+    if (a->proxy_enable != b->proxy_enable) return false;
+    if (a->proxy_enable) {
+        if (strcmp(a->proxy_host, b->proxy_host) != 0 || a->proxy_port != b->proxy_port) return false;
+        if (a->proxy_auth != b->proxy_auth) return false;
+        if (a->proxy_auth && (strcmp(a->proxy_user, b->proxy_user) != 0 ||
+                              strcmp(a->proxy_pass, b->proxy_pass) != 0)) return false;
+    }
+    return a->mtu == b->mtu;
+}
+
+static bool slot_differs(const AppCtx *ctx, int slot, const WifiProfile *want) {
+    if (!want) return ctx->slots[slot].occupied;
+    if (!ctx->slots[slot].occupied) return true;
+    return !profile_equal(want, &ctx->slots[slot].profile);
+}
+
+/* ---------------------------------------------------------------------------- */
 
 static UiMainState make_ui_state(const AppCtx *ctx, const char *busy_banner, float busy_prog) {
     UiMainState st;
-    st.profiles      = &ctx->profiles;
-    st.selected_row  = ctx->selected_row;
-    st.target_slot   = ctx->target_slot;
-    st.slots         = ctx->slots;
+    memset(&st, 0, sizeof(st));
+    st.entries  = ctx->ev.items;
+    st.count    = ctx->ev.count;
+    st.selected = ctx->selected;
+    st.moving   = ctx->moving;
+
+    st.highlight_slot = -1;
+    if (ctx->moving) {
+        for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+            const WifiProfile *want = (i < ctx->ev.count) ? &ctx->ev.items[i].profile : NULL;
+            st.cards[i]        = want;
+            st.card_changed[i] = slot_differs(ctx, i, want);
+        }
+        if (ctx->selected >= 0 && ctx->selected < WIFI_SLOT_COUNT) st.highlight_slot = ctx->selected;
+    } else {
+        for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+            st.cards[i]        = ctx->slots[i].occupied ? &ctx->slots[i].profile : NULL;
+            st.card_changed[i] = false;
+        }
+        if (ctx->selected >= 0 && ctx->selected < ctx->ev.count) {
+            st.highlight_slot = ctx->ev.items[ctx->selected].slot;
+        }
+    }
+
     st.net           = &ctx->net;
     st.cfg_svc       = wifi_cfg_service_name();
     st.aci_ready     = wifi_aci_is_ready();
     st.busy_banner   = busy_banner;
     st.busy_progress = busy_prog;
     return st;
+}
+
+static void clamp_selected(AppCtx *ctx) {
+    if (ctx->selected >= ctx->ev.count) ctx->selected = ctx->ev.count - 1;
+    if (ctx->selected < 0) ctx->selected = 0;
 }
 
 static void on_connect_progress(const char *stage, u32 elapsed_ms, u32 ac_status, void *user_ctx) {
@@ -65,15 +196,25 @@ static void on_connect_progress(const char *stage, u32 elapsed_ms, u32 ac_status
     ui_render_main(&st);
 }
 
-static void save_profiles_with_log(const WifiProfileList *list, bool quiet_ok) {
-    char err[64] = {0};
-    if (profiles_save_file(list, WIFI_PROFILES_PATH, err, sizeof(err))) {
-        if (!quiet_ok) {
-            ui_log(UI_LOG_OK, "已保存 %u 条备选配置到 SD 卡", (unsigned)list->count);
+/* ---------------------------------------------------------------------------- */
+/* Persistence                                                                  */
+/* ---------------------------------------------------------------------------- */
+
+static void save_sd_entries(const AppCtx *ctx, bool log_ok) {
+    WifiProfileList list;
+    profiles_list_init(&list);
+    for (int i = 0; i < ctx->ev.count; i++) {
+        if (ctx->ev.items[i].slot < 0) {
+            profiles_list_add(&list, &ctx->ev.items[i].profile);
         }
+    }
+    char err[64] = {0};
+    if (profiles_save_file(&list, WIFI_PROFILES_PATH, err, sizeof(err))) {
+        if (log_ok) ui_log(UI_LOG_OK, "已保存 %u 条备选配置到 SD 卡", (unsigned)list.count);
     } else {
         ui_log(UI_LOG_ERR, "保存配置失败: %s", err);
     }
+    profiles_list_free(&list);
 }
 
 static void save_dns_with_log(const DnsPresetList *list) {
@@ -84,6 +225,105 @@ static void save_dns_with_log(const DnsPresetList *list) {
         ui_log(UI_LOG_ERR, "保存 DNS 预设失败: %s", err);
     }
 }
+
+/* NAND entries mirror the real slot contents (used after DNS edits etc.). */
+static void sync_entries_from_slots(AppCtx *ctx) {
+    for (int i = 0; i < ctx->ev.count; i++) {
+        int s = ctx->ev.items[i].slot;
+        if (s >= 0 && s < WIFI_SLOT_COUNT && ctx->slots[s].occupied) {
+            ctx->ev.items[i].profile = ctx->slots[s].profile;
+        }
+    }
+}
+
+/* Re-derive each entry's real NAND slot by comparing with the live NAND contents. */
+static void reconcile_entries(AppCtx *ctx) {
+    wifi_slots_load_all(ctx->slots);
+    for (int i = 0; i < ctx->ev.count; i++) ctx->ev.items[i].slot = -2; /* unassigned */
+    for (int s = 0; s < WIFI_SLOT_COUNT; s++) {
+        if (!ctx->slots[s].occupied) continue;
+        for (int i = 0; i < ctx->ev.count; i++) {
+            if (ctx->ev.items[i].slot == -2 &&
+                profile_equal(&ctx->ev.items[i].profile, &ctx->slots[s].profile)) {
+                ctx->ev.items[i].slot = s;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < ctx->ev.count; i++) {
+        if (ctx->ev.items[i].slot == -2) ctx->ev.items[i].slot = -1;
+    }
+}
+
+/* Make NAND slots 1..3 mirror list positions 1..3 (compacting any holes) and keep the rest on SD.
+ * Only slots whose content actually changes are written. Nothing is written if a pre-check fails. */
+static bool commit_layout(AppCtx *ctx, int *out_written) {
+    if (out_written) *out_written = 0;
+    int n = ctx->ev.count;
+
+    if (!wifi_cfg_is_ready()) {
+        ui_log(UI_LOG_ERR, "CFG 服务不可用，无法写入槽位");
+        return false;
+    }
+
+    /* Pre-check: a WPA entry without a usable plaintext password (e.g. WPS-provisioned slot)
+     * cannot be re-derived into a PMK, so refuse to move it instead of corrupting it. */
+    for (int i = 0; i < WIFI_SLOT_COUNT && i < n; i++) {
+        const WifiProfile *p = &ctx->ev.items[i].profile;
+        if (slot_differs(ctx, i, p) && wifi_security_is_wpa(p->security) && strlen(p->password) < 8) {
+            ui_log(UI_LOG_ERR, "[%s] 无明文密码(可能为 WPS 配置)，无法移动", (const char *)p->ssid);
+            return false;
+        }
+    }
+
+    int written = 0;
+    for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+        if (i < n) {
+            const WifiProfile *p = &ctx->ev.items[i].profile;
+            if (!slot_differs(ctx, i, p)) continue;
+            Result r = wifi_slot_apply_and_commit(i, p);
+            if (R_FAILED(r)) {
+                ui_log(UI_LOG_ERR, "写入槽位 %d 失败: 0x%08lX", i + 1, (unsigned long)r);
+                return false;
+            }
+            written++;
+        } else if (ctx->slots[i].occupied) {
+            Result r = wifi_slot_clear_commit(i);
+            if (R_FAILED(r)) {
+                ui_log(UI_LOG_ERR, "清空槽位 %d 失败: 0x%08lX", i + 1, (unsigned long)r);
+                return false;
+            }
+            written++;
+        }
+    }
+
+    wifi_slots_load_all(ctx->slots);
+    for (int i = 0; i < n; i++) {
+        ctx->ev.items[i].slot = (i < WIFI_SLOT_COUNT) ? i : -1;
+    }
+    if (out_written) *out_written = written;
+    return true;
+}
+
+/* Commit the current list; on failure restore `backup` and re-derive real slot ownership. */
+static bool commit_or_revert(AppCtx *ctx, const EntryVec *backup, int backup_selected, int *out_written) {
+    if (commit_layout(ctx, out_written)) {
+        save_sd_entries(ctx, false);
+        return true;
+    }
+    if (backup) {
+        ev_copy(&ctx->ev, backup);
+        ctx->selected = backup_selected;
+        reconcile_entries(ctx);
+        save_sd_entries(ctx, false);
+        clamp_selected(ctx);
+    }
+    return false;
+}
+
+/* ---------------------------------------------------------------------------- */
+/* Actions                                                                      */
+/* ---------------------------------------------------------------------------- */
 
 static void run_connect_slot(AppCtx *ctx, int slot_idx) {
     if (slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return;
@@ -96,7 +336,7 @@ static void run_connect_slot(AppCtx *ctx, int slot_idx) {
     ctx->last_draw_ms    = 0;
     Result conn_res = wifi_net_reconnect_slot(slot_idx, &ctx->net, on_connect_progress, ctx);
     if (ctx->net.cancelled) {
-        ui_log(UI_LOG_WARN, "已取消槽位 %d 连接测试", slot_idx + 1);
+        ui_log(UI_LOG_WARN, "已取消槽位 %d 连接", slot_idx + 1);
     } else if (R_SUCCEEDED(conn_res) && ctx->net.connected) {
         ui_log(UI_LOG_OK, "槽位 %d 连接成功! IP: %s", slot_idx + 1, ctx->net.ip_str);
     } else {
@@ -104,311 +344,201 @@ static void run_connect_slot(AppCtx *ctx, int slot_idx) {
     }
 }
 
-/* [A] on unified list:
- *   Rows 0..2 -> Connect directly to that NAND slot
- *   Rows 3+   -> Swap/promote into target_slot (auto-archiving displaced slot to END of SD list) & connect */
-static void action_activate_row(AppCtx *ctx) {
-    if (ctx->selected_row < WIFI_SLOT_COUNT) {
-        if (!ctx->slots[ctx->selected_row].occupied) {
-            ui_log(UI_LOG_WARN, "槽位 %d 为空，请按 X 新建或选下方备选按 A 换入",
-                   ctx->selected_row + 1);
-            return;
-        }
-        run_connect_slot(ctx, ctx->selected_row);
+/* [Y] connect the highlighted entry if it lives in a NAND slot */
+static void action_connect(AppCtx *ctx) {
+    if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
+        ui_log(UI_LOG_WARN, "列表为空，请先新建 Wi-Fi");
         return;
     }
-
-    int sd_idx = ctx->selected_row - WIFI_SLOT_COUNT;
-    if (sd_idx < 0 || sd_idx >= (int)ctx->profiles.count) return;
-
-    if (!wifi_cfg_is_ready()) {
-        ui_log(UI_LOG_ERR, "CFG 服务不可用 (需要 cfg:i 或 cfg:s)");
+    int slot = ctx->ev.items[ctx->selected].slot;
+    if (slot < 0) {
+        ui_log(UI_LOG_WARN, "请先按 X 将其移入槽位 1~3 后再连接");
         return;
     }
-
-    int slot = ctx->target_slot;
-    WifiProfile promoted = ctx->profiles.items[sd_idx];
-    char err[64] = {0};
-    if (!profiles_validate(&promoted, err, sizeof(err))) {
-        ui_log(UI_LOG_ERR, "校验失败: %s", err);
-        return;
-    }
-
-    bool had_old = ctx->slots[slot].occupied;
-    WifiProfile old_slot_prof;
-    if (had_old) {
-        old_slot_prof = ctx->slots[slot].profile;
-    }
-
-    /* Safety guard: confirm before overwriting non-empty Slot 1 or Slot 2.
-     * Slot 3 stays 1-step instant hot-swap! */
-    if (slot != WIFI_DEFAULT_SLOT_IDX && had_old) {
-        char line1[96], line2[96];
-        snprintf(line1, sizeof(line1), "槽位 %d 当前已有: %s",
-                 slot + 1, (const char *)old_slot_prof.ssid);
-        snprintf(line2, sizeof(line2), "换入 \"%s\"？原配置将自动归档至末尾。",
-                 (const char *)promoted.ssid);
-        UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-        if (!ui_confirm(&st, "确认换入非空槽位", line1, line2, false)) {
-            ui_log(UI_LOG_INFO, "已取消换入槽位 %d", slot + 1);
-            return;
-        }
-    }
-
-    char busy[80];
-    snprintf(busy, sizeof(busy), "正在写入槽位 %d 并刷新系统缓存...", slot + 1);
-    UiMainState st = make_ui_state(ctx, busy, 0.25f);
-    ui_render_main_sync(&st);
-
-    Result res = wifi_slot_apply_and_commit(slot, &promoted);
-    wifi_slots_load_all(ctx->slots);
-
-    if (R_FAILED(res)) {
-        ui_log(UI_LOG_ERR, "写入槽位 %d 失败: 0x%08lX", slot + 1, (unsigned long)res);
-        return;
-    }
-
-    /* Remove promoted profile from SD bench, then auto-archive displaced slot to END if not duplicate */
-    profiles_list_remove(&ctx->profiles, (size_t)sd_idx);
-    bool archived = false;
-    if (had_old) {
-        bool same_ssid = (old_slot_prof.ssid_len == promoted.ssid_len &&
-                          memcmp(old_slot_prof.ssid, promoted.ssid, promoted.ssid_len) == 0);
-        if (!same_ssid &&
-            profiles_list_find_by_ssid(&ctx->profiles, old_slot_prof.ssid, old_slot_prof.ssid_len) < 0) {
-            if (profiles_list_add(&ctx->profiles, &old_slot_prof)) {
-                archived = true;
-            }
-        }
-    }
-    save_profiles_with_log(&ctx->profiles, true);
-
-    ctx->selected_row = slot;
-    if (archived) {
-        ui_log(UI_LOG_OK, "已换入槽位 %d (原 [%s] 已归档至末尾)，开始连接...",
-               slot + 1, (const char *)old_slot_prof.ssid);
-    } else {
-        ui_log(UI_LOG_OK, "已写入槽位 %d 并同步缓存，开始连接...", slot + 1);
-    }
-
     run_connect_slot(ctx, slot);
 }
 
-/* [L / R] WYSIWYG Unified List Reordering (Strategy A):
- *   dir = -1 (L, move up) or +1 (R, move down). */
-static void action_move_row(AppCtx *ctx, int dir) {
-    int tot = total_unified_rows(ctx);
-    int cur = ctx->selected_row;
-
-    /* Special case: pushing occupied Slot 3 down when SD list is empty archives it to SD #4 */
-    if (dir > 0 && cur == WIFI_SLOT_COUNT - 1 && ctx->profiles.count == 0) {
-        if (!ctx->slots[2].occupied) return;
-        if (!wifi_cfg_is_ready()) {
-            ui_log(UI_LOG_ERR, "CFG 服务不可用");
-            return;
-        }
-        WifiProfile moved = ctx->slots[2].profile;
-        if (!profiles_list_add(&ctx->profiles, &moved)) {
-            ui_log(UI_LOG_ERR, "内存不足，无法移入备选列表");
-            return;
-        }
-        Result r = wifi_slot_clear_commit(2);
-        wifi_slots_load_all(ctx->slots);
-        if (R_FAILED(r)) {
-            profiles_list_remove(&ctx->profiles, ctx->profiles.count - 1);
-            ui_log(UI_LOG_ERR, "移出槽位 3 失败: 0x%08lX", (unsigned long)r);
-            return;
-        }
-        save_profiles_with_log(&ctx->profiles, true);
-        ctx->selected_row = WIFI_SLOT_COUNT;
-        ui_log(UI_LOG_OK, "已将 [%s] 移至备选 #4", (const char *)moved.ssid);
+/* [A] edit the highlighted entry (NAND slot -> write back + ac:i; SD backup -> profiles.json) */
+static void action_edit(AppCtx *ctx) {
+    if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
+        ui_log(UI_LOG_WARN, "暂无 Wi-Fi 可编辑，请点击 [+ 新建 Wi-Fi]");
         return;
     }
+    UiEntry *e = &ctx->ev.items[ctx->selected];
+    WifiProfile draft = e->profile;
 
-    int dst = cur + dir;
-    if (dst < 0 || dst >= tot) return;
+    char title[48];
+    if (e->slot >= 0) snprintf(title, sizeof(title), "编辑 槽位 %d", e->slot + 1);
+    else              snprintf(title, sizeof(title), "编辑 备选 Wi-Fi");
 
-    int a = (cur < dst) ? cur : dst;
-    int b = (cur < dst) ? dst : cur;
-
-    /* Case 1: Swap two NAND slots (0..2) */
-    if (a < WIFI_SLOT_COUNT && b < WIFI_SLOT_COUNT) {
-        if (!wifi_cfg_is_ready()) {
-            ui_log(UI_LOG_ERR, "CFG 服务不可用");
-            return;
-        }
-        Result r = wifi_slot_swap_nand(a, b);
-        wifi_slots_load_all(ctx->slots);
-        if (R_SUCCEEDED(r)) {
-            ctx->selected_row = dst;
-            ui_log(UI_LOG_OK, "已交换 槽位 %d 与 槽位 %d", a + 1, b + 1);
-        } else {
-            ui_log(UI_LOG_ERR, "交换槽位失败: 0x%08lX", (unsigned long)r);
-        }
-        return;
-    }
-
-    /* Case 2: Swap across Slot 3 (row 2) <-> SD #4 (row 3) */
-    if (a == WIFI_SLOT_COUNT - 1 && b == WIFI_SLOT_COUNT) {
-        if (!wifi_cfg_is_ready()) {
-            ui_log(UI_LOG_ERR, "CFG 服务不可用");
-            return;
-        }
-        if (ctx->profiles.count == 0) return;
-
-        WifiProfile sd0 = ctx->profiles.items[0];
-        bool slot3_occ  = ctx->slots[2].occupied;
-        WifiProfile old_slot3;
-        if (slot3_occ) old_slot3 = ctx->slots[2].profile;
-
-        Result r = wifi_slot_apply_and_commit(2, &sd0);
-        wifi_slots_load_all(ctx->slots);
-        if (R_FAILED(r)) {
-            ui_log(UI_LOG_ERR, "写入槽位 3 失败: 0x%08lX", (unsigned long)r);
-            return;
-        }
-
-        if (slot3_occ) {
-            /* Put displaced Slot 3 at SD index 0 (unless already duplicated elsewhere in SD) */
-            profiles_list_remove(&ctx->profiles, 0);
-            if (profiles_list_find_by_ssid(&ctx->profiles, old_slot3.ssid, old_slot3.ssid_len) < 0) {
-                profiles_list_insert(&ctx->profiles, 0, &old_slot3);
-            }
-        } else {
-            /* Slot 3 was empty: move SD #4 into Slot 3 cleanly */
-            profiles_list_remove(&ctx->profiles, 0);
-        }
-
-        save_profiles_with_log(&ctx->profiles, true);
-        ctx->selected_row = dst;
-        clamp_selected_row(ctx);
-        ui_log(UI_LOG_OK, "已将 [%s] 移入槽位 3", (const char *)sd0.ssid);
-        return;
-    }
-
-    /* Case 3: Reorder inside SD overflow list (3+) — zero NAND writes! */
-    if (a >= WIFI_SLOT_COUNT && b >= WIFI_SLOT_COUNT) {
-        size_t sa = (size_t)(a - WIFI_SLOT_COUNT);
-        size_t sb = (size_t)(b - WIFI_SLOT_COUNT);
-        if (profiles_list_swap(&ctx->profiles, sa, sb)) {
-            ctx->selected_row = dst;
-            save_profiles_with_log(&ctx->profiles, true);
-            ui_log(UI_LOG_INFO, "已调整备选排序 (#%d <-> #%d)", a + 1, b + 1);
-        }
-    }
-}
-
-/* Touch [+ 新建 Wi-Fi]: always adds a new profile to the SD overflow list (#4+) */
-static void action_new_profile(AppCtx *ctx) {
-    WifiProfile p;
-    if (!ui_run_profile_editor(&p, false, NULL, &ctx->dns_presets,
-                               wifi_cfg_service_name(), ctx->target_slot)) {
-        ui_log(UI_LOG_INFO, "已取消新建 Wi-Fi");
-        return;
-    }
-    if (!profiles_list_add(&ctx->profiles, &p)) {
-        ui_log(UI_LOG_ERR, "内存不足，无法新增配置");
-        return;
-    }
-    ctx->selected_row = WIFI_SLOT_COUNT + (int)ctx->profiles.count - 1;
-    save_profiles_with_log(&ctx->profiles, false);
-}
-
-/* [X] Edit selected row (Rows 0..2 edit NAND directly; Rows 3+ edit SD profile) */
-static void action_edit_row(AppCtx *ctx) {
-    if (ctx->selected_row < WIFI_SLOT_COUNT) {
-        if (!wifi_cfg_is_ready()) {
-            ui_log(UI_LOG_ERR, "CFG 服务不可用，无法编辑内置槽位");
-            return;
-        }
-        int slot = ctx->selected_row;
-        WifiProfile draft;
-        bool had_data = ctx->slots[slot].occupied;
-        if (had_data) {
-            draft = ctx->slots[slot].profile;
-        } else {
-            profiles_init_default(&draft);
-        }
-
-        char title[64];
-        snprintf(title, sizeof(title), had_data ? "编辑内置 槽位 %d" : "在内置 槽位 %d 新建 Wi-Fi",
-                 slot + 1);
-        if (!ui_run_profile_editor(&draft, had_data, title, &ctx->dns_presets,
-                                   wifi_cfg_service_name(), slot)) {
-            ui_log(UI_LOG_INFO, "已取消编辑槽位 %d", slot + 1);
-            return;
-        }
-
-        Result r = wifi_slot_apply_and_commit(slot, &draft);
-        wifi_slots_load_all(ctx->slots);
-        if (R_SUCCEEDED(r)) {
-            ui_log(UI_LOG_OK, "槽位 %d 已保存并同步系统缓存!", slot + 1);
-        } else {
-            ui_log(UI_LOG_ERR, "写回槽位 %d 失败: 0x%08lX", slot + 1, (unsigned long)r);
-        }
-        return;
-    }
-
-    int sd_idx = ctx->selected_row - WIFI_SLOT_COUNT;
-    if (sd_idx < 0 || sd_idx >= (int)ctx->profiles.count) return;
-
-    WifiProfile p = ctx->profiles.items[sd_idx];
-    if (!ui_run_profile_editor(&p, true, NULL, &ctx->dns_presets,
-                               wifi_cfg_service_name(), ctx->target_slot)) {
+    if (!ui_run_profile_editor(&draft, true, title, &ctx->dns_presets, wifi_cfg_service_name())) {
         ui_log(UI_LOG_INFO, "已取消编辑");
         return;
     }
-    ctx->profiles.items[sd_idx] = p;
-    save_profiles_with_log(&ctx->profiles, false);
+
+    if (e->slot >= 0) {
+        if (!wifi_cfg_is_ready()) {
+            ui_log(UI_LOG_ERR, "CFG 服务不可用，无法写回槽位");
+            return;
+        }
+        Result r = wifi_slot_apply_and_commit(e->slot, &draft);
+        wifi_slots_load_all(ctx->slots);
+        if (R_FAILED(r)) {
+            ui_log(UI_LOG_ERR, "写回槽位 %d 失败: 0x%08lX", e->slot + 1, (unsigned long)r);
+            return;
+        }
+        e->profile = draft;
+        ui_log(UI_LOG_OK, "槽位 %d 已保存并同步系统缓存", e->slot + 1);
+    } else {
+        e->profile = draft;
+        save_sd_entries(ctx, true);
+    }
 }
 
-/* [SELECT] Delete / Clear selected row with confirmation */
-static void action_delete_row(AppCtx *ctx) {
-    if (ctx->selected_row < WIFI_SLOT_COUNT) {
-        int slot = ctx->selected_row;
-        if (!ctx->slots[slot].occupied) {
-            ui_log(UI_LOG_INFO, "槽位 %d 已经是空的", slot + 1);
-            return;
-        }
-        if (!wifi_cfg_is_ready()) {
-            ui_log(UI_LOG_ERR, "CFG 服务不可用");
-            return;
-        }
-        char l1[96];
-        snprintf(l1, sizeof(l1), "是否清空内置 槽位 %d (%s)？",
-                 slot + 1, (const char *)ctx->slots[slot].profile.ssid);
-        UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-        if (!ui_confirm(&st, "确认清空内置槽位", l1,
-                        "清空后该槽位变为空槽位 (SD 原始备份会保留)。", true)) {
-            ui_log(UI_LOG_INFO, "已取消清空槽位 %d", slot + 1);
-            return;
-        }
-        Result r = wifi_slot_clear_commit(slot);
-        wifi_slots_load_all(ctx->slots);
-        if (R_SUCCEEDED(r)) {
-            ui_log(UI_LOG_OK, "已清空槽位 %d 并刷新缓存", slot + 1);
-        } else {
-            ui_log(UI_LOG_ERR, "清空槽位 %d 失败: 0x%08lX", slot + 1, (unsigned long)r);
-        }
+/* Touch [+ 新建 Wi-Fi] */
+static void action_new(AppCtx *ctx) {
+    WifiProfile p;
+    if (!ui_run_profile_editor(&p, false, NULL, &ctx->dns_presets, wifi_cfg_service_name())) {
+        ui_log(UI_LOG_INFO, "已取消新建 Wi-Fi");
         return;
     }
 
-    int sd_idx = ctx->selected_row - WIFI_SLOT_COUNT;
-    if (sd_idx < 0 || sd_idx >= (int)ctx->profiles.count) return;
+    EntryVec backup;
+    ev_init(&backup);
+    int backup_sel = ctx->selected;
+    if (!ev_copy(&backup, &ctx->ev) || !ev_push(&ctx->ev, &p, -1)) {
+        ev_free(&backup);
+        ui_log(UI_LOG_ERR, "内存不足，无法新增配置");
+        return;
+    }
+    ctx->selected = ctx->ev.count - 1;
 
-    const WifiProfile *p = &ctx->profiles.items[sd_idx];
-    char line1[96];
-    snprintf(line1, sizeof(line1), "是否删除备选配置 \"%s\"？", (const char *)p->ssid);
+    UiMainState st = make_ui_state(ctx, ctx->ev.count <= WIFI_SLOT_COUNT ? "正在写入槽位并刷新系统缓存..." : NULL, 0.3f);
+    if (ctx->ev.count <= WIFI_SLOT_COUNT) ui_render_main_sync(&st);
+
+    if (commit_or_revert(ctx, &backup, backup_sel, NULL)) {
+        if (ctx->ev.items[ctx->selected].slot >= 0) {
+            ui_log(UI_LOG_OK, "已新建并写入槽位 %d", ctx->ev.items[ctx->selected].slot + 1);
+        } else {
+            ui_log(UI_LOG_OK, "已新建备选 Wi-Fi (共 %d 条)", ctx->ev.count);
+        }
+    }
+    ev_free(&backup);
+}
+
+/* Touch [复制副本]: clone the highlighted entry to the end of the list */
+static void action_copy(AppCtx *ctx) {
+    if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
+        ui_log(UI_LOG_WARN, "没有可复制的 Wi-Fi");
+        return;
+    }
+    WifiProfile copy = ctx->ev.items[ctx->selected].profile;
+
+    EntryVec backup;
+    ev_init(&backup);
+    int backup_sel = ctx->selected;
+    if (!ev_copy(&backup, &ctx->ev) || !ev_push(&ctx->ev, &copy, -1)) {
+        ev_free(&backup);
+        ui_log(UI_LOG_ERR, "内存不足，无法复制");
+        return;
+    }
+    ctx->selected = ctx->ev.count - 1;
+
+    if (commit_or_revert(ctx, &backup, backup_sel, NULL)) {
+        ui_log(UI_LOG_OK, "已复制 [%s] 到列表末尾 (第 %d 项)", (const char *)copy.ssid, ctx->ev.count);
+    }
+    ev_free(&backup);
+}
+
+/* [SELECT] delete the highlighted entry; later entries move up to fill the gap */
+static void action_delete(AppCtx *ctx) {
+    if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
+        ui_log(UI_LOG_WARN, "暂无 Wi-Fi 可删除");
+        return;
+    }
+    const UiEntry *e = &ctx->ev.items[ctx->selected];
+
+    char l1[112], l2[112];
+    if (e->slot >= 0) {
+        snprintf(l1, sizeof(l1), "是否删除 槽位 %d: %s ？", e->slot + 1, (const char *)e->profile.ssid);
+        snprintf(l2, sizeof(l2), "后续项将自动前移补位 (SD 原始备份仍保留)。");
+    } else {
+        snprintf(l1, sizeof(l1), "是否删除备选 %s ？", (const char *)e->profile.ssid);
+        snprintf(l2, sizeof(l2), "删除后将立即更新 SD 卡上的 profiles.json。");
+    }
     UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-    if (!ui_confirm(&st, "确认删除备选 Wi-Fi", line1,
-                    "删除后将立即更新 SD 卡上的 profiles.json。", true)) {
+    if (!ui_confirm(&st, "确认删除 Wi-Fi", l1, l2, true)) {
         ui_log(UI_LOG_INFO, "已取消删除");
         return;
     }
-    profiles_list_remove(&ctx->profiles, (size_t)sd_idx);
-    clamp_selected_row(ctx);
-    ui_log(UI_LOG_OK, "已删除选中的备选 Wi-Fi");
-    save_profiles_with_log(&ctx->profiles, true);
+
+    EntryVec backup;
+    ev_init(&backup);
+    int backup_sel = ctx->selected;
+    if (!ev_copy(&backup, &ctx->ev)) {
+        ev_free(&backup);
+        ui_log(UI_LOG_ERR, "内存不足");
+        return;
+    }
+    char name[WIFI_MAX_SSID_LEN + 1];
+    snprintf(name, sizeof(name), "%s", (const char *)e->profile.ssid);
+
+    ev_remove(&ctx->ev, ctx->selected);
+    clamp_selected(ctx);
+
+    if (commit_or_revert(ctx, &backup, backup_sel, NULL)) {
+        ui_log(UI_LOG_OK, "已删除 [%s]", name);
+    }
+    ev_free(&backup);
+}
+
+/* [X] grab the highlighted entry (preview only; nothing is written until A) */
+static void action_begin_move(AppCtx *ctx) {
+    if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
+        ui_log(UI_LOG_WARN, "暂无 Wi-Fi 可移动");
+        return;
+    }
+    if (ctx->ev.count < 2) {
+        ui_log(UI_LOG_INFO, "至少需要 2 个 Wi-Fi 才能排序");
+        return;
+    }
+    if (!ev_copy(&ctx->snap, &ctx->ev)) {
+        ui_log(UI_LOG_ERR, "内存不足，无法进入移动模式");
+        return;
+    }
+    ctx->snap_selected = ctx->selected;
+    ctx->moving        = true;
+    ui_log(UI_LOG_INFO, "移动中: 上/下 移动, A 确认写入, B 取消");
+}
+
+static void action_cancel_move(AppCtx *ctx) {
+    ev_copy(&ctx->ev, &ctx->snap);
+    ctx->selected = ctx->snap_selected;
+    ctx->moving   = false;
+    ui_log(UI_LOG_INFO, "已取消移动，恢复原顺序");
+}
+
+static void action_confirm_move(AppCtx *ctx) {
+    bool same = (ctx->ev.count == ctx->snap.count);
+    for (int i = 0; same && i < ctx->ev.count; i++) {
+        same = profile_equal(&ctx->ev.items[i].profile, &ctx->snap.items[i].profile) &&
+               ctx->ev.items[i].slot == ctx->snap.items[i].slot;
+    }
+    ctx->moving = false;
+    if (same) {
+        ui_log(UI_LOG_INFO, "顺序未变化，无需写入");
+        return;
+    }
+
+    UiMainState st = make_ui_state(ctx, "正在写入 NAND 并刷新系统缓存...", 0.3f);
+    ui_render_main_sync(&st);
+
+    int written = 0;
+    if (commit_or_revert(ctx, &ctx->snap, ctx->snap_selected, &written)) {
+        ui_log(UI_LOG_OK, "已确认新顺序，更新 %d 个槽位", written);
+    } else {
+        ui_log(UI_LOG_WARN, "写入失败，已还原原顺序");
+    }
 }
 
 /* Dispatch handler for dedicated Quick DNS screen */
@@ -429,6 +559,7 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
                 int cnt = 0;
                 Result r = wifi_slots_apply_dns_all(dp, &cnt);
                 wifi_slots_load_all(ctx->slots);
+                sync_entries_from_slots(ctx);
                 if (R_SUCCEEDED(r)) {
                     ui_log(UI_LOG_OK, "已将 [%s] 应用到全部 %d 个有效槽位", dp->name, cnt);
                 } else {
@@ -437,6 +568,7 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
             } else {
                 Result r = wifi_slot_apply_dns_commit(scope, dp);
                 wifi_slots_load_all(ctx->slots);
+                sync_entries_from_slots(ctx);
                 if (R_SUCCEEDED(r)) {
                     ui_log(UI_LOG_OK, "槽位 %d DNS 已切换为 [%s]", scope + 1, dp->name);
                 } else if (r == -6) {
@@ -478,56 +610,9 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
     }
 }
 
-/* Dispatch handler for Backup / Restore modal (both with confirmation) */
-static void on_backup_dispatch(UiBackupOp op, int slot_idx, void *user_ctx) {
-    AppCtx *ctx = (AppCtx *)user_ctx;
-    if (!ctx) return;
-
-    if (!wifi_cfg_is_ready()) {
-        ui_log(UI_LOG_ERR, "CFG 服务不可用");
-        return;
-    }
-
-    if (op == UI_BKP_BACKUP) {
-        char l1[96];
-        snprintf(l1, sizeof(l1),
-                 ctx->slots[slot_idx].backup_exists
-                     ? "slot%d_backup.bin 已存在，确定覆盖备份吗？"
-                     : "将槽位 %d 当前 NAND 数据备份到 SD 卡？",
-                 slot_idx + 1);
-        UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-        if (!ui_confirm(&st, "确认备份槽位", l1,
-                        "备份文件保存于 /3ds/wifi-manager/ 目录。", false)) {
-            return;
-        }
-        Result r = wifi_slot_backup(slot_idx, true, NULL);
-        wifi_slots_load_all(ctx->slots);
-        if (R_SUCCEEDED(r)) {
-            ui_log(UI_LOG_OK, "已备份槽位 %d (3072B) 到 SD 卡", slot_idx + 1);
-        } else {
-            ui_log(UI_LOG_ERR, "备份槽位 %d 失败: 0x%08lX", slot_idx + 1, (unsigned long)r);
-        }
-    } else if (op == UI_BKP_RESTORE) {
-        if (!ctx->slots[slot_idx].backup_exists) {
-            ui_log(UI_LOG_WARN, "未找到 slot%d_backup.bin 备份", slot_idx + 1);
-            return;
-        }
-        char l1[96];
-        snprintf(l1, sizeof(l1), "将把 slot%d_backup.bin 写回 NAND 槽位 %d。",
-                 slot_idx + 1, slot_idx + 1);
-        UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-        if (!ui_confirm(&st, "确认恢复原始槽位备份", l1,
-                        "确定覆盖当前槽位并立即同步缓存吗？", true)) {
-            return;
-        }
-        Result r = wifi_slot_restore(slot_idx);
-        wifi_slots_load_all(ctx->slots);
-        if (R_SUCCEEDED(r)) {
-            ui_log(UI_LOG_OK, "已恢复槽位 %d 备份并同步缓存", slot_idx + 1);
-        } else {
-            ui_log(UI_LOG_ERR, "恢复槽位 %d 失败: 0x%08lX", slot_idx + 1, (unsigned long)r);
-        }
-    }
+static void reset_double_buffering(void) {
+    gfxSetDoubleBuffering(GFX_TOP, true);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
 }
 
 int main(int argc, char **argv) {
@@ -535,8 +620,7 @@ int main(int argc, char **argv) {
     (void)argv;
 
     gfxInitDefault();
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    reset_double_buffering();
     osSetSpeedupEnable(true);
 
     bool romfs_ok = R_SUCCEEDED(romfsInit());
@@ -548,10 +632,9 @@ int main(int argc, char **argv) {
 
     AppCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
-    profiles_list_init(&ctx.profiles);
+    ev_init(&ctx.ev);
+    ev_init(&ctx.snap);
     dns_list_init(&ctx.dns_presets);
-    ctx.target_slot  = WIFI_DEFAULT_SLOT_IDX; /* Default target: Slot 3 */
-    ctx.selected_row = 0;
 
     /* 1. Initialize CFG service (cfg:i with automatic fallback to cfg:s) */
     Result cfg_res = wifi_cfg_init();
@@ -588,15 +671,27 @@ int main(int argc, char **argv) {
     }
     wifi_slots_load_all(ctx.slots);
 
-    /* 4. Load SD overflow profiles (NO fake sample templates!) */
-    char err[64] = {0};
-    if (!profiles_file_exists(WIFI_PROFILES_PATH)) {
-        profiles_save_file(&ctx.profiles, WIFI_PROFILES_PATH, err, sizeof(err));
-    } else if (!profiles_load_file(&ctx.profiles, WIFI_PROFILES_PATH, err, sizeof(err))) {
-        ui_log(UI_LOG_ERR, "加载备选配置失败: %s", err);
+    /* 4. Build the unified list: occupied NAND slots first (NAND is NOT modified at startup),
+     *    then SD backups from profiles.json (no fake sample templates). */
+    for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+        if (ctx.slots[i].occupied) ev_push(&ctx.ev, &ctx.slots[i].profile, i);
     }
 
+    char err[64] = {0};
+    WifiProfileList sd_list;
+    profiles_list_init(&sd_list);
+    if (!profiles_file_exists(WIFI_PROFILES_PATH)) {
+        profiles_save_file(&sd_list, WIFI_PROFILES_PATH, err, sizeof(err));
+    } else if (!profiles_load_file(&sd_list, WIFI_PROFILES_PATH, err, sizeof(err))) {
+        ui_log(UI_LOG_ERR, "加载备选配置失败: %s", err);
+    }
+    for (size_t i = 0; i < sd_list.count; i++) {
+        ev_push(&ctx.ev, &sd_list.items[i], -1);
+    }
+    profiles_list_free(&sd_list);
+
     dns_presets_load_file(&ctx.dns_presets, WIFI_DNS_PATH, true, err, sizeof(err));
+    ctx.selected = 0;
 
     int dirty = 2;
     u64 last_status_poll = osGetTime();
@@ -604,98 +699,100 @@ int main(int argc, char **argv) {
     while (aptMainLoop()) {
         hidScanInput();
         u32 kDown = hidKeysDown();
+        int count = ctx.ev.count;
 
-        if (kDown & KEY_START) break;
-
-        if (kDown & KEY_TOUCH) {
-            touchPosition tp;
-            hidTouchRead(&tp);
-            int tapped_row = -1;
-            int tot = total_unified_rows(&ctx);
-            UiTouchAction act = ui_hit_test_main(tp.px, tp.py, tot, ctx.selected_row, &tapped_row);
-            switch (act) {
-                case UI_ACT_NEW:
-                    action_new_profile(&ctx);
-                    gfxSetDoubleBuffering(GFX_TOP, true);
-                    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-                    dirty = 2;
-                    break;
-                case UI_ACT_DNS: {
-                    UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
-                    ui_run_dns_screen(&st, &ctx.dns_presets, ctx.target_slot, on_dns_dispatch, &ctx);
-                    wifi_slots_load_all(ctx.slots);
-                    gfxSetDoubleBuffering(GFX_TOP, true);
-                    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-                    dirty = 2;
-                    break;
-                }
-                case UI_ACT_BACKUP: {
-                    UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
-                    ui_run_backup_modal(&st, &ctx.target_slot, on_backup_dispatch, &ctx);
-                    wifi_slots_load_all(ctx.slots);
-                    gfxSetDoubleBuffering(GFX_TOP, true);
-                    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-                    dirty = 2;
-                    break;
-                }
-                case UI_ACT_ROW:
-                    if (tapped_row >= 0 && tapped_row < tot) {
-                        ctx.selected_row = tapped_row;
-                        dirty = 2;
-                    }
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        int tot = total_unified_rows(&ctx);
-        if (tot > 0) {
+        if (ctx.moving) {
+            /* ---------------- Move mode: preview only, A commits, B reverts ---------------- */
             if (kDown & KEY_UP) {
-                ctx.selected_row = (ctx.selected_row + tot - 1) % tot;
+                ctx.selected = ev_move_cyclic(&ctx.ev, ctx.selected, -1);
                 dirty = 2;
             } else if (kDown & KEY_DOWN) {
-                ctx.selected_row = (ctx.selected_row + 1) % tot;
+                ctx.selected = ev_move_cyclic(&ctx.ev, ctx.selected, +1);
+                dirty = 2;
+            } else if (kDown & KEY_A) {
+                action_confirm_move(&ctx);
+                reset_double_buffering();
+                dirty = 2;
+            } else if (kDown & KEY_B) {
+                action_cancel_move(&ctx);
                 dirty = 2;
             }
-        }
+        } else {
+            /* ---------------- Browse mode ---------------- */
+            if (kDown & KEY_START) break;
 
-        /* Left / Right switches top-screen target NAND slot (1 -> 2 -> 3) */
-        if (kDown & KEY_LEFT) {
-            ctx.target_slot = (ctx.target_slot + WIFI_SLOT_COUNT - 1) % WIFI_SLOT_COUNT;
-            dirty = 2;
-        } else if (kDown & KEY_RIGHT) {
-            ctx.target_slot = (ctx.target_slot + 1) % WIFI_SLOT_COUNT;
-            dirty = 2;
-        }
+            if (kDown & KEY_TOUCH) {
+                touchPosition tp;
+                hidTouchRead(&tp);
+                int tapped_row = -1;
+                UiTouchAction act = ui_hit_test_main(tp.px, tp.py, count, ctx.selected, &tapped_row);
+                switch (act) {
+                    case UI_ACT_NEW:
+                        action_new(&ctx);
+                        reset_double_buffering();
+                        dirty = 2;
+                        break;
+                    case UI_ACT_COPY:
+                        action_copy(&ctx);
+                        dirty = 2;
+                        break;
+                    case UI_ACT_DNS: {
+                        UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
+                        int scope = (ctx.selected >= 0 && ctx.selected < ctx.ev.count &&
+                                     ctx.ev.items[ctx.selected].slot >= 0)
+                                        ? ctx.ev.items[ctx.selected].slot : 3;
+                        ui_run_dns_screen(&st, &ctx.dns_presets, scope, on_dns_dispatch, &ctx);
+                        wifi_slots_load_all(ctx.slots);
+                        sync_entries_from_slots(&ctx);
+                        reset_double_buffering();
+                        dirty = 2;
+                        break;
+                    }
+                    case UI_ACT_ROW:
+                        if (tapped_row >= 0 && tapped_row < count) {
+                            ctx.selected = tapped_row;
+                            dirty = 2;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                count = ctx.ev.count;
+            }
 
-        /* L / R reorders selected item up/down in the unified priority list */
-        if (kDown & KEY_L) {
-            action_move_row(&ctx, -1);
-            dirty = 2;
-        } else if (kDown & KEY_R) {
-            action_move_row(&ctx, +1);
-            dirty = 2;
-        }
+            if (count > 0) {
+                if (kDown & KEY_UP) {
+                    ctx.selected = (ctx.selected + count - 1) % count;
+                    dirty = 2;
+                } else if (kDown & KEY_DOWN) {
+                    ctx.selected = (ctx.selected + 1) % count;
+                    dirty = 2;
+                } else if (kDown & KEY_L) {
+                    ctx.selected -= ui_main_page_rows();
+                    if (ctx.selected < 0) ctx.selected = 0;
+                    dirty = 2;
+                } else if (kDown & KEY_R) {
+                    ctx.selected += ui_main_page_rows();
+                    if (ctx.selected > count - 1) ctx.selected = count - 1;
+                    dirty = 2;
+                }
+            }
 
-        if (kDown & KEY_A) {
-            action_activate_row(&ctx);
-            gfxSetDoubleBuffering(GFX_TOP, true);
-            gfxSetDoubleBuffering(GFX_BOTTOM, true);
-            dirty = 2;
-        } else if (kDown & KEY_X) {
-            action_edit_row(&ctx);
-            gfxSetDoubleBuffering(GFX_TOP, true);
-            gfxSetDoubleBuffering(GFX_BOTTOM, true);
-            dirty = 2;
-        } else if (kDown & KEY_Y) {
-            run_connect_slot(&ctx, ctx.target_slot);
-            gfxSetDoubleBuffering(GFX_TOP, true);
-            gfxSetDoubleBuffering(GFX_BOTTOM, true);
-            dirty = 2;
-        } else if (kDown & KEY_SELECT) {
-            action_delete_row(&ctx);
-            dirty = 2;
+            if (kDown & KEY_A) {
+                action_edit(&ctx);
+                reset_double_buffering();
+                dirty = 2;
+            } else if (kDown & KEY_X) {
+                action_begin_move(&ctx);
+                dirty = 2;
+            } else if (kDown & KEY_Y) {
+                action_connect(&ctx);
+                reset_double_buffering();
+                dirty = 2;
+            } else if (kDown & KEY_SELECT) {
+                action_delete(&ctx);
+                dirty = 2;
+            }
         }
 
         u64 now = osGetTime();
@@ -714,7 +811,8 @@ int main(int argc, char **argv) {
         gspWaitForVBlank();
     }
 
-    profiles_list_free(&ctx.profiles);
+    ev_free(&ctx.ev);
+    ev_free(&ctx.snap);
     dns_list_free(&ctx.dns_presets);
     wifi_net_exit();
     wifi_cfg_exit();

@@ -18,11 +18,11 @@ typedef enum {
 } UiLogLevel;
 
 typedef enum {
-    UI_ACT_NONE   = 0,
-    UI_ACT_NEW    = 1, /* Dedicated [+ 新建 Wi-Fi] touch button */
-    UI_ACT_DNS    = 2, /* Dedicated [修改 DNS] touch button */
-    UI_ACT_BACKUP = 3, /* Dedicated [备份 / 恢复] touch button */
-    UI_ACT_ROW    = 4  /* Tapped a row in the unified list (0..2 = Slots 1..3, 3+ = SD) */
+    UI_ACT_NONE = 0,
+    UI_ACT_NEW  = 1, /* [+ 新建 Wi-Fi] */
+    UI_ACT_COPY = 2, /* [复制副本] */
+    UI_ACT_DNS  = 3, /* [修改 DNS] */
+    UI_ACT_ROW  = 4  /* Tapped a row in the unified list; *out_row_idx holds its index */
 } UiTouchAction;
 
 /* Actions dispatched from the dedicated Quick DNS screen */
@@ -32,17 +32,20 @@ typedef enum {
     UI_DNS_DEL   = 3
 } UiDnsOp;
 
-/* Actions dispatched from the Backup / Restore modal */
-typedef enum {
-    UI_BKP_BACKUP  = 1,
-    UI_BKP_RESTORE = 2
-} UiBackupOp;
+/* One row of the unified, always-compact Wi-Fi list. */
+typedef struct {
+    WifiProfile profile;
+    int         slot; /* 0..2 = currently stored in that NAND slot, -1 = SD-only (备选) */
+} UiEntry;
 
 typedef struct {
-    const WifiProfileList   *profiles;     /* SD overflow profiles (rows 3+) */
-    int                      selected_row; /* Unified row index: 0..2 = Slots 1..3, 3+ = SD */
-    int                      target_slot;  /* 0..2 (default 2 = Slot 3) */
-    const WifiSlotSummary   *slots;        /* array of WIFI_SLOT_COUNT (3) */
+    const UiEntry           *entries;
+    int                      count;
+    int                      selected;
+    bool                     moving;            /* "grabbed" item is being repositioned (preview only) */
+    const WifiProfile       *cards[WIFI_SLOT_COUNT];        /* top-screen slot cards (NULL = empty) */
+    bool                     card_changed[WIFI_SLOT_COUNT]; /* preview differs from real NAND */
+    int                      highlight_slot;    /* -1 none, 0..2 single slot, 3 = all */
     const WifiConnectReport *net;
     const char              *cfg_svc;
     bool                     aci_ready;
@@ -51,7 +54,6 @@ typedef struct {
 } UiMainState;
 
 typedef void (*UiDnsDispatchFn)(UiDnsOp op, int scope, int preset_idx, void *user_ctx);
-typedef void (*UiBackupDispatchFn)(UiBackupOp op, int slot_idx, void *user_ctx);
 
 void ui_init(bool mcu_ready);
 void ui_log(UiLogLevel level, const char *fmt, ...);
@@ -62,10 +64,13 @@ void ui_render_main(const UiMainState *st);
 /* Push identical frame into BOTH front & back buffers before a blocking op. */
 void ui_render_main_sync(const UiMainState *st);
 
-/* Hit-test bottom screen touch coordinates on the main unified-list screen. */
-UiTouchAction ui_hit_test_main(int tx, int ty, int total_rows, int selected_row, int *out_row_idx);
+/* Number of list rows visible on the bottom screen (used for L/R paging). */
+int ui_main_page_rows(void);
 
-/* Modal confirmation dialog (keeps top screen drawn cleanly to prevent flicker). */
+/* Hit-test bottom screen touch coordinates on the main unified-list screen. */
+UiTouchAction ui_hit_test_main(int tx, int ty, int count, int selected, int *out_row_idx);
+
+/* Modal confirmation dialog (message is drawn on the top screen too, so no flicker back to main). */
 bool ui_confirm(const UiMainState *st,
                 const char *title,
                 const char *line1,
@@ -78,21 +83,15 @@ bool ui_run_profile_editor(WifiProfile *profile,
                            bool is_edit,
                            const char *custom_title,
                            const DnsPresetList *dns_presets,
-                           const char *cfg_svc,
-                           int target_slot);
+                           const char *cfg_svc);
 
-/* Dedicated Quick DNS Switcher screen (opened from [修改 DNS] button). */
+/* Dedicated Quick DNS Switcher screen (opened from [修改 DNS] button).
+ * initial_scope: 0..2 = single slot, 3 = all configured slots. */
 void ui_run_dns_screen(UiMainState *st,
                        DnsPresetList *dns_presets,
-                       int initial_slot,
+                       int initial_scope,
                        UiDnsDispatchFn dispatch,
                        void *user_ctx);
-
-/* Dedicated Backup / Restore modal (opened from [备份 / 恢复] button). */
-void ui_run_backup_modal(UiMainState *st,
-                         int *in_out_target_slot,
-                         UiBackupDispatchFn dispatch,
-                         void *user_ctx);
 
 /* Prompt user to create a new custom DNS preset via swkbd. */
 bool ui_prompt_new_dns_preset(const UiMainState *st, DnsPreset *out_preset);
