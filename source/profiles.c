@@ -53,16 +53,57 @@ bool profiles_list_remove(WifiProfileList *list, size_t index) {
 void profiles_init_default(WifiProfile *p) {
     if (!p) return;
     memset(p, 0, sizeof(*p));
-    p->security = WIFI_SEC_WPA2_PSK_AES;
-    p->dhcp     = true;
-    p->auto_dns = true;
-    p->mtu      = WIFI_DEFAULT_MTU;
+    p->security     = WIFI_SEC_WPA2_PSK_AES;
+    p->dhcp         = true;
+    p->auto_dns     = true;
+    p->proxy_enable = false;
+    p->proxy_auth   = false;
+    p->proxy_port   = WIFI_DEFAULT_PORT;
+    p->mtu          = WIFI_DEFAULT_MTU;
+}
+
+void dns_list_init(DnsPresetList *list) {
+    if (!list) return;
+    list->items    = NULL;
+    list->count    = 0;
+    list->capacity = 0;
+}
+
+void dns_list_free(DnsPresetList *list) {
+    if (!list) return;
+    free(list->items);
+    list->items    = NULL;
+    list->count    = 0;
+    list->capacity = 0;
+}
+
+bool dns_list_add(DnsPresetList *list, const DnsPreset *preset) {
+    if (!list || !preset) return false;
+    if (list->count == list->capacity) {
+        size_t new_cap = list->capacity ? list->capacity * 2 : 12;
+        DnsPreset *ni = (DnsPreset *)realloc(list->items, new_cap * sizeof(DnsPreset));
+        if (!ni) return false;
+        list->items    = ni;
+        list->capacity = new_cap;
+    }
+    list->items[list->count++] = *preset;
+    return true;
+}
+
+bool dns_list_remove(DnsPresetList *list, size_t index) {
+    if (!list || index >= list->count) return false;
+    if (index + 1 < list->count) {
+        memmove(&list->items[index], &list->items[index + 1],
+                (list->count - index - 1) * sizeof(DnsPreset));
+    }
+    list->count--;
+    return true;
 }
 
 const char *wifi_security_to_string(WifiSecurity sec) {
     switch (sec) {
         case WIFI_SEC_OPEN:          return "OPEN";
-        case WIFI_SEC_WEP_64:        return "WEP";
+        case WIFI_SEC_WEP_64:        return "WEP64";
         case WIFI_SEC_WEP_128:       return "WEP128";
         case WIFI_SEC_WEP_152:       return "WEP152";
         case WIFI_SEC_WPA_PSK_TKIP:  return "WPA_PSK_TKIP";
@@ -120,18 +161,31 @@ bool wifi_security_is_wep(WifiSecurity sec) {
            sec == WIFI_SEC_WEP_152;
 }
 
+static const WifiSecurity k_sec_order[] = {
+    WIFI_SEC_WPA2_PSK_AES,
+    WIFI_SEC_WPA2_PSK_TKIP,
+    WIFI_SEC_WPA_PSK_AES,
+    WIFI_SEC_WPA_PSK_TKIP,
+    WIFI_SEC_WEP_64,
+    WIFI_SEC_WEP_128,
+    WIFI_SEC_WEP_152,
+    WIFI_SEC_OPEN
+};
+
 WifiSecurity wifi_security_next_ui(WifiSecurity sec) {
-    switch (sec) {
-        case WIFI_SEC_WPA2_PSK_AES:  return WIFI_SEC_WPA2_PSK_TKIP;
-        case WIFI_SEC_WPA2_PSK_TKIP: return WIFI_SEC_WPA_PSK_AES;
-        case WIFI_SEC_WPA_PSK_AES:   return WIFI_SEC_WPA_PSK_TKIP;
-        case WIFI_SEC_WPA_PSK_TKIP:  return WIFI_SEC_WEP_64;
-        case WIFI_SEC_WEP_64:
-        case WIFI_SEC_WEP_128:
-        case WIFI_SEC_WEP_152:       return WIFI_SEC_OPEN;
-        case WIFI_SEC_OPEN:
-        default:                     return WIFI_SEC_WPA2_PSK_AES;
+    size_t n = sizeof(k_sec_order) / sizeof(k_sec_order[0]);
+    for (size_t i = 0; i < n; i++) {
+        if (k_sec_order[i] == sec) return k_sec_order[(i + 1) % n];
     }
+    return WIFI_SEC_WPA2_PSK_AES;
+}
+
+WifiSecurity wifi_security_prev_ui(WifiSecurity sec) {
+    size_t n = sizeof(k_sec_order) / sizeof(k_sec_order[0]);
+    for (size_t i = 0; i < n; i++) {
+        if (k_sec_order[i] == sec) return k_sec_order[(i + n - 1) % n];
+    }
+    return WIFI_SEC_WPA2_PSK_AES;
 }
 
 bool profiles_parse_ipv4(const char *str, uint8_t out[4]) {
@@ -167,28 +221,28 @@ bool profiles_has_non_ascii(const uint8_t *buf, size_t len) {
 
 bool profiles_validate(const WifiProfile *p, char *err_buf, size_t err_sz) {
     if (!p) {
-        set_err(err_buf, err_sz, "Null profile");
+        set_err(err_buf, err_sz, "配置对象为空");
         return false;
     }
     if (p->ssid_len == 0 || p->ssid_len > WIFI_MAX_SSID_LEN) {
-        set_err(err_buf, err_sz, "SSID must be 1..32 UTF-8 bytes");
+        set_err(err_buf, err_sz, "SSID 必须为 1~32 字节 UTF-8");
         return false;
     }
     size_t pass_len = strlen(p->password);
     if (pass_len > WIFI_MAX_PASS_LEN) {
-        set_err(err_buf, err_sz, "Password exceeds 64 bytes");
+        set_err(err_buf, err_sz, "密码长度不能超过 64 字节");
         return false;
     }
     if (wifi_security_is_wpa(p->security)) {
         if (pass_len < 8) {
-            set_err(err_buf, err_sz, "WPA/WPA2 password must be 8..64 bytes");
+            set_err(err_buf, err_sz, "WPA/WPA2 密码至少需要 8 字节");
             return false;
         }
     } else if (wifi_security_is_wep(p->security)) {
         if (pass_len != 5 && pass_len != 10 &&
             pass_len != 13 && pass_len != 26 &&
             pass_len != 16 && pass_len != 32) {
-            set_err(err_buf, err_sz, "WEP key must be 5/10/13/26/16/32 chars");
+            set_err(err_buf, err_sz, "WEP 密钥长度需为 5/10/13/26/16/32");
             return false;
         }
     }
@@ -196,9 +250,27 @@ bool profiles_validate(const WifiProfile *p, char *err_buf, size_t err_sz) {
         if (profiles_ipv4_is_zero(p->ip) ||
             profiles_ipv4_is_zero(p->subnet) ||
             profiles_ipv4_is_zero(p->gateway)) {
-            set_err(err_buf, err_sz, "Static IP requires ip, subnet, gateway");
+            set_err(err_buf, err_sz, "静态 IP 必须填写 IP、子网掩码与网关");
             return false;
         }
+    }
+    if (!p->auto_dns && profiles_ipv4_is_zero(p->dns1)) {
+        set_err(err_buf, err_sz, "手动 DNS 必须填写首选 DNS");
+        return false;
+    }
+    if (p->proxy_enable) {
+        if (p->proxy_host[0] == '\0') {
+            set_err(err_buf, err_sz, "已开启代理，请填写代理服务器地址");
+            return false;
+        }
+        if (p->proxy_port == 0) {
+            set_err(err_buf, err_sz, "代理端口必须为 1~65535");
+            return false;
+        }
+    }
+    if (p->mtu < 576 || p->mtu > 1500) {
+        set_err(err_buf, err_sz, "MTU 必须在 576~1500 之间");
+        return false;
     }
     return true;
 }
@@ -208,14 +280,12 @@ bool profiles_ensure_dir(const char *path) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "%s", path);
 
-    /* Strip trailing slashes */
     size_t len = strlen(tmp);
     while (len > 1 && tmp[len - 1] == '/') {
         tmp[--len] = '\0';
     }
 
     char *p = tmp;
-    /* Skip drive prefix such as "sdmc:/" */
     char *colon = strchr(p, ':');
     if (colon && colon[1] == '/') {
         p = colon + 2;
@@ -227,7 +297,7 @@ bool profiles_ensure_dir(const char *path) {
         if (*p == '/') {
             *p = '\0';
             if (mkdir(tmp, 0777) != 0 && errno != EEXIST) {
-                /* Continue to final check; some FS layers return EACCES on root. */
+                /* Keep descending; final stat verifies directory exists. */
             }
             *p = '/';
         }
@@ -241,11 +311,78 @@ bool profiles_ensure_dir(const char *path) {
     return true;
 }
 
+static bool write_text_atomic(const char *path, const char *text, char *err_buf, size_t err_sz) {
+    const char *slash = strrchr(path, '/');
+    if (slash && slash > path) {
+        char dir[256];
+        size_t dlen = (size_t)(slash - path);
+        if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1;
+        memcpy(dir, path, dlen);
+        dir[dlen] = '\0';
+        profiles_ensure_dir(dir);
+    }
+
+    char tmp_path[280];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+
+    FILE *fp = fopen(tmp_path, "wb");
+    if (!fp) {
+        set_err(err_buf, err_sz, "无法创建临时写入文件");
+        return false;
+    }
+    size_t len = strlen(text);
+    size_t written = fwrite(text, 1, len, fp);
+    int flush_ok = (fflush(fp) == 0);
+    fclose(fp);
+
+    if (written != len || !flush_ok) {
+        remove(tmp_path);
+        set_err(err_buf, err_sz, "写入 SD 卡不完整");
+        return false;
+    }
+
+    remove(path);
+    if (rename(tmp_path, path) != 0) {
+        remove(tmp_path);
+        set_err(err_buf, err_sz, "替换目标文件失败");
+        return false;
+    }
+    return true;
+}
+
+static char *read_entire_file(const char *path, char *err_buf, size_t err_sz) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        set_err(err_buf, err_sz, "读取文件长度失败");
+        return NULL;
+    }
+    long fsize = ftell(fp);
+    if (fsize < 0 || fsize > 4L * 1024L * 1024L) {
+        fclose(fp);
+        set_err(err_buf, err_sz, "JSON 文件大小超出限制");
+        return NULL;
+    }
+    rewind(fp);
+
+    char *buf = (char *)malloc((size_t)fsize + 1);
+    if (!buf) {
+        fclose(fp);
+        set_err(err_buf, err_sz, "读取 JSON 内存不足");
+        return NULL;
+    }
+    size_t nread = fread(buf, 1, (size_t)fsize, fp);
+    fclose(fp);
+    buf[nread] = '\0';
+    return buf;
+}
+
 static void populate_sample_profiles(WifiProfileList *list) {
     WifiProfile p;
 
     profiles_init_default(&p);
-    snprintf(p.name, sizeof(p.name), "Home Wi-Fi (Example)");
+    snprintf(p.name, sizeof(p.name), "Home Wi-Fi (示例)");
     const char *ssid1 = "MyHome_2.4G";
     p.ssid_len = (uint8_t)strlen(ssid1);
     memcpy(p.ssid, ssid1, p.ssid_len + 1);
@@ -253,9 +390,9 @@ static void populate_sample_profiles(WifiProfileList *list) {
     snprintf(p.password, sizeof(p.password), "12345678");
     profiles_list_add(list, &p);
 
-    /* UTF-8 Chinese SSID example: "\xE5\xAE\xA2\xE5\x8E\x85WiFi" ("客厅WiFi") */
+    /* UTF-8 Chinese SSID example: "客厅WiFi" (10 bytes) */
     profiles_init_default(&p);
-    snprintf(p.name, sizeof(p.name), "\xE5\xAE\xA2\xE5\x8E\x85 Wi-Fi (\xE4\xB8\xAD\xE6\x96\x87\xE7\xA4\xBA\xE4\xBE\x8B)");
+    snprintf(p.name, sizeof(p.name), "客厅 Wi-Fi (中文示例)");
     const char *ssid2 = "\xE5\xAE\xA2\xE5\x8E\x85WiFi";
     p.ssid_len = (uint8_t)strlen(ssid2);
     memcpy(p.ssid, ssid2, p.ssid_len + 1);
@@ -264,7 +401,7 @@ static void populate_sample_profiles(WifiProfileList *list) {
     profiles_list_add(list, &p);
 
     profiles_init_default(&p);
-    snprintf(p.name, sizeof(p.name), "Static IP Lab");
+    snprintf(p.name, sizeof(p.name), "静态 IP 实验室");
     const char *ssid3 = "LabHotspot";
     p.ssid_len = (uint8_t)strlen(ssid3);
     memcpy(p.ssid, ssid3, p.ssid_len + 1);
@@ -334,9 +471,25 @@ static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
     if (cJSON_IsBool(j_autodns)) {
         out->auto_dns = cJSON_IsTrue(j_autodns);
     } else {
-        /* If user specified a non-zero primary DNS, use manual DNS even with DHCP. */
         out->auto_dns = out->dhcp && profiles_ipv4_is_zero(out->dns1);
     }
+
+    /* Optional proxy fields */
+    const cJSON *j_pe = cJSON_GetObjectItem(obj, "proxy_enable");
+    const cJSON *j_pa = cJSON_GetObjectItem(obj, "proxy_auth");
+    const cJSON *j_pp = cJSON_GetObjectItem(obj, "proxy_port");
+    const cJSON *j_ph = cJSON_GetObjectItem(obj, "proxy_host");
+    const cJSON *j_pu = cJSON_GetObjectItem(obj, "proxy_user");
+    const cJSON *j_pw = cJSON_GetObjectItem(obj, "proxy_pass");
+
+    if (cJSON_IsBool(j_pe))   out->proxy_enable = cJSON_IsTrue(j_pe);
+    if (cJSON_IsBool(j_pa))   out->proxy_auth   = cJSON_IsTrue(j_pa);
+    if (cJSON_IsNumber(j_pp) && j_pp->valueint >= 1 && j_pp->valueint <= 65535) {
+        out->proxy_port = (uint16_t)j_pp->valueint;
+    }
+    if (cJSON_IsString(j_ph)) snprintf(out->proxy_host, sizeof(out->proxy_host), "%s", j_ph->valuestring);
+    if (cJSON_IsString(j_pu)) snprintf(out->proxy_user, sizeof(out->proxy_user), "%s", j_pu->valuestring);
+    if (cJSON_IsString(j_pw)) snprintf(out->proxy_pass, sizeof(out->proxy_pass), "%s", j_pw->valuestring);
 
     const cJSON *j_mtu = cJSON_GetObjectItem(obj, "mtu");
     if (cJSON_IsNumber(j_mtu) && j_mtu->valueint >= 576 && j_mtu->valueint <= 1500) {
@@ -351,19 +504,8 @@ static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
 bool profiles_save_file(const WifiProfileList *list, const char *path,
                         char *err_buf, size_t err_sz) {
     if (!list || !path) {
-        set_err(err_buf, err_sz, "Invalid save arguments");
+        set_err(err_buf, err_sz, "保存参数无效");
         return false;
-    }
-
-    /* Ensure parent directory exists. */
-    const char *slash = strrchr(path, '/');
-    if (slash && slash > path) {
-        char dir[256];
-        size_t dlen = (size_t)(slash - path);
-        if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1;
-        memcpy(dir, path, dlen);
-        dir[dlen] = '\0';
-        profiles_ensure_dir(dir);
     }
 
     cJSON *root = cJSON_CreateObject();
@@ -371,10 +513,10 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
     if (!root || !arr) {
         cJSON_Delete(root);
         cJSON_Delete(arr);
-        set_err(err_buf, err_sz, "Out of memory building JSON");
+        set_err(err_buf, err_sz, "构建 JSON 内存不足");
         return false;
     }
-    cJSON_AddNumberToObject(root, "version", 1);
+    cJSON_AddNumberToObject(root, "version", 2);
     cJSON_AddItemToObject(root, "profiles", arr);
 
     for (size_t i = 0; i < list->count; i++) {
@@ -382,7 +524,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
         cJSON *obj = cJSON_CreateObject();
         if (!obj) {
             cJSON_Delete(root);
-            set_err(err_buf, err_sz, "Out of memory");
+            set_err(err_buf, err_sz, "内存不足");
             return false;
         }
         cJSON_AddStringToObject(obj, "name", p->name);
@@ -408,6 +550,16 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
             profiles_format_ipv4(p->dns2, dnsbuf);
             cJSON_AddStringToObject(obj, "dns2", dnsbuf);
         }
+        if (p->proxy_enable || p->proxy_host[0] != '\0') {
+            cJSON_AddBoolToObject(obj, "proxy_enable", p->proxy_enable);
+            cJSON_AddBoolToObject(obj, "proxy_auth", p->proxy_auth);
+            cJSON_AddNumberToObject(obj, "proxy_port", p->proxy_port ? p->proxy_port : WIFI_DEFAULT_PORT);
+            cJSON_AddStringToObject(obj, "proxy_host", p->proxy_host);
+            if (p->proxy_auth || p->proxy_user[0] != '\0') {
+                cJSON_AddStringToObject(obj, "proxy_user", p->proxy_user);
+                cJSON_AddStringToObject(obj, "proxy_pass", p->proxy_pass);
+            }
+        }
         if (p->mtu >= 576 && p->mtu <= 1500 && p->mtu != WIFI_DEFAULT_MTU) {
             cJSON_AddNumberToObject(obj, "mtu", p->mtu);
         }
@@ -417,99 +569,49 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
     char *text = cJSON_Print(root);
     cJSON_Delete(root);
     if (!text) {
-        set_err(err_buf, err_sz, "Failed to serialize JSON");
+        set_err(err_buf, err_sz, "序列化 JSON 失败");
         return false;
     }
 
-    char tmp_path[280];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
-
-    FILE *fp = fopen(tmp_path, "wb");
-    if (!fp) {
-        free(text);
-        set_err(err_buf, err_sz, "Cannot open temp file for writing");
-        return false;
-    }
-    size_t len = strlen(text);
-    size_t written = fwrite(text, 1, len, fp);
-    int flush_ok = (fflush(fp) == 0);
-    fclose(fp);
+    bool ok = write_text_atomic(path, text, err_buf, err_sz);
     free(text);
-
-    if (written != len || !flush_ok) {
-        remove(tmp_path);
-        set_err(err_buf, err_sz, "Short write saving profiles.json");
-        return false;
-    }
-
-    /* FAT32 / SDMC rename() can fail if target exists; remove target then rename. */
-    remove(path);
-    if (rename(tmp_path, path) != 0) {
-        remove(tmp_path);
-        set_err(err_buf, err_sz, "Failed to replace profiles.json");
-        return false;
-    }
-    return true;
+    return ok;
 }
 
 bool profiles_load_file(WifiProfileList *list, const char *path, bool create_sample_if_missing,
                         char *err_buf, size_t err_sz) {
     if (!list || !path) {
-        set_err(err_buf, err_sz, "Invalid load arguments");
+        set_err(err_buf, err_sz, "读取参数无效");
         return false;
     }
     profiles_list_free(list);
     profiles_list_init(list);
 
-    FILE *fp = fopen(path, "rb");
-    if (!fp) {
+    char *buf = read_entire_file(path, err_buf, err_sz);
+    if (!buf) {
         if (create_sample_if_missing) {
             populate_sample_profiles(list);
             if (!profiles_save_file(list, path, err_buf, err_sz)) {
                 return false;
             }
-            set_err(err_buf, err_sz, "Created sample profiles.json");
+            set_err(err_buf, err_sz, "已创建示例 profiles.json");
             return true;
         }
-        set_err(err_buf, err_sz, "profiles.json not found");
+        set_err(err_buf, err_sz, "未找到 profiles.json");
         return false;
     }
-
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        fclose(fp);
-        set_err(err_buf, err_sz, "Failed to seek profiles.json");
-        return false;
-    }
-    long fsize = ftell(fp);
-    if (fsize < 0 || fsize > 4L * 1024L * 1024L) {
-        fclose(fp);
-        set_err(err_buf, err_sz, "profiles.json size out of range");
-        return false;
-    }
-    rewind(fp);
-
-    char *buf = (char *)malloc((size_t)fsize + 1);
-    if (!buf) {
-        fclose(fp);
-        set_err(err_buf, err_sz, "Out of memory reading profiles.json");
-        return false;
-    }
-    size_t nread = fread(buf, 1, (size_t)fsize, fp);
-    fclose(fp);
-    buf[nread] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
     free(buf);
     if (!root) {
-        set_err(err_buf, err_sz, "JSON syntax error in profiles.json");
+        set_err(err_buf, err_sz, "profiles.json 语法错误");
         return false;
     }
 
-    /* Accept either {"profiles":[...]} or a top-level [...] array. */
     const cJSON *arr = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "profiles");
     if (!cJSON_IsArray(arr)) {
         cJSON_Delete(root);
-        set_err(err_buf, err_sz, "Missing 'profiles' array in JSON");
+        set_err(err_buf, err_sz, "缺少 profiles 数组");
         return false;
     }
 
@@ -521,5 +623,133 @@ bool profiles_load_file(WifiProfileList *list, const char *path, bool create_sam
     }
 
     cJSON_Delete(root);
+    return true;
+}
+
+/* ============================================================================
+ * DNS Presets Persistence (sdmc:/3ds/wifi-manager/dns_presets.json)
+ * ============================================================================ */
+static void add_builtin_dns(DnsPresetList *list, const char *name,
+                            bool auto_dns, const char *d1, const char *d2) {
+    DnsPreset dp;
+    memset(&dp, 0, sizeof(dp));
+    snprintf(dp.name, sizeof(dp.name), "%s", name);
+    dp.auto_dns = auto_dns;
+    if (!auto_dns) {
+        if (d1) profiles_parse_ipv4(d1, dp.dns1);
+        if (d2) profiles_parse_ipv4(d2, dp.dns2);
+    }
+    dns_list_add(list, &dp);
+}
+
+static void populate_default_dns_presets(DnsPresetList *list) {
+    add_builtin_dns(list, "自动获取 DNS (Auto)", true, NULL, NULL);
+    add_builtin_dns(list, "Cloudflare DNS", false, "1.1.1.1", "1.0.0.1");
+    add_builtin_dns(list, "Google Public DNS", false, "8.8.8.8", "8.8.4.4");
+    add_builtin_dns(list, "阿里公共 DNS", false, "223.5.5.5", "223.6.6.6");
+    add_builtin_dns(list, "腾讯 DNSPod", false, "119.29.29.29", "182.254.116.116");
+    add_builtin_dns(list, "Quad9 DNS", false, "9.9.9.9", "149.112.112.112");
+}
+
+bool dns_presets_save_file(const DnsPresetList *list, const char *path,
+                           char *err_buf, size_t err_sz) {
+    if (!list || !path) {
+        set_err(err_buf, err_sz, "DNS 保存参数无效");
+        return false;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr  = cJSON_CreateArray();
+    if (!root || !arr) {
+        cJSON_Delete(root);
+        cJSON_Delete(arr);
+        return false;
+    }
+    cJSON_AddNumberToObject(root, "version", 1);
+    cJSON_AddItemToObject(root, "presets", arr);
+
+    for (size_t i = 0; i < list->count; i++) {
+        const DnsPreset *dp = &list->items[i];
+        cJSON *obj = cJSON_CreateObject();
+        if (!obj) {
+            cJSON_Delete(root);
+            return false;
+        }
+        cJSON_AddStringToObject(obj, "name", dp->name);
+        cJSON_AddBoolToObject(obj, "auto_dns", dp->auto_dns);
+        if (!dp->auto_dns) {
+            char b1[16], b2[16];
+            profiles_format_ipv4(dp->dns1, b1);
+            profiles_format_ipv4(dp->dns2, b2);
+            cJSON_AddStringToObject(obj, "dns1", b1);
+            cJSON_AddStringToObject(obj, "dns2", b2);
+        }
+        cJSON_AddItemToArray(arr, obj);
+    }
+
+    char *text = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (!text) return false;
+
+    bool ok = write_text_atomic(path, text, err_buf, err_sz);
+    free(text);
+    return ok;
+}
+
+bool dns_presets_load_file(DnsPresetList *list, const char *path, bool create_defaults_if_missing,
+                           char *err_buf, size_t err_sz) {
+    if (!list || !path) return false;
+    dns_list_free(list);
+    dns_list_init(list);
+
+    char *buf = read_entire_file(path, err_buf, err_sz);
+    if (!buf) {
+        if (create_defaults_if_missing) {
+            populate_default_dns_presets(list);
+            return dns_presets_save_file(list, path, err_buf, err_sz);
+        }
+        return false;
+    }
+
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    if (!root) {
+        set_err(err_buf, err_sz, "dns_presets.json 语法错误");
+        return false;
+    }
+
+    const cJSON *arr = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "presets");
+    if (!cJSON_IsArray(arr)) {
+        cJSON_Delete(root);
+        return false;
+    }
+
+    cJSON_ArrayForEach(elem, arr) {
+        if (!cJSON_IsObject(elem)) continue;
+        const cJSON *jn = cJSON_GetObjectItem(elem, "name");
+        if (!cJSON_IsString(jn) || jn->valuestring[0] == '\0') continue;
+
+        DnsPreset dp;
+        memset(&dp, 0, sizeof(dp));
+        snprintf(dp.name, sizeof(dp.name), "%s", jn->valuestring);
+
+        const cJSON *ja = cJSON_GetObjectItem(elem, "auto_dns");
+        dp.auto_dns = cJSON_IsBool(ja) ? cJSON_IsTrue(ja) : false;
+
+        if (!dp.auto_dns) {
+            const cJSON *j1 = cJSON_GetObjectItem(elem, "dns1");
+            const cJSON *j2 = cJSON_GetObjectItem(elem, "dns2");
+            if (cJSON_IsString(j1)) profiles_parse_ipv4(j1->valuestring, dp.dns1);
+            if (cJSON_IsString(j2)) profiles_parse_ipv4(j2->valuestring, dp.dns2);
+            if (profiles_ipv4_is_zero(dp.dns1)) continue;
+        }
+        dns_list_add(list, &dp);
+    }
+
+    cJSON_Delete(root);
+    if (list->count == 0 && create_defaults_if_missing) {
+        populate_default_dns_presets(list);
+        dns_presets_save_file(list, path, err_buf, err_sz);
+    }
     return true;
 }

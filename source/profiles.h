@@ -5,14 +5,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WIFI_MANAGER_DIR    "sdmc:/3ds/wifi-manager"
-#define WIFI_PROFILES_PATH  "sdmc:/3ds/wifi-manager/profiles.json"
-#define WIFI_BACKUP_PATH    "sdmc:/3ds/wifi-manager/slot3_backup.bin"
+#define WIFI_MANAGER_DIR     "sdmc:/3ds/wifi-manager"
+#define WIFI_PROFILES_PATH   "sdmc:/3ds/wifi-manager/profiles.json"
+#define WIFI_DNS_PATH        "sdmc:/3ds/wifi-manager/dns_presets.json"
+#define WIFI_BACKUP_PATH     "sdmc:/3ds/wifi-manager/slot3_backup.bin"
 
-#define WIFI_MAX_NAME_LEN   64
-#define WIFI_MAX_SSID_LEN   32
-#define WIFI_MAX_PASS_LEN   64
-#define WIFI_DEFAULT_MTU    1400
+#define WIFI_MAX_NAME_LEN    64
+#define WIFI_MAX_SSID_LEN    32
+#define WIFI_MAX_PASS_LEN    64
+#define WIFI_MAX_PROXY_HOST  47
+#define WIFI_MAX_PROXY_USER  31
+#define WIFI_MAX_PROXY_PASS  31
+#define WIFI_DEFAULT_MTU     1400
+#define WIFI_DEFAULT_PORT    8080
+
+#define DNS_MAX_NAME_LEN     48
 
 /* Matches 3DS Config Savegame AP crypto/security type values (offset +0x25). */
 typedef enum {
@@ -32,6 +39,8 @@ typedef struct {
     uint8_t      ssid_len;                        /* Exact byte length 1..32 */
     WifiSecurity security;                        /* Encryption enum */
     char         password[WIFI_MAX_PASS_LEN + 1]; /* Plaintext key/passphrase (0..64 bytes) */
+
+    /* IPv4 & DNS */
     bool         dhcp;                            /* true = auto IP via DHCP */
     bool         auto_dns;                        /* true = auto DNS */
     uint8_t      ip[4];
@@ -39,6 +48,16 @@ typedef struct {
     uint8_t      gateway[4];
     uint8_t      dns1[4];
     uint8_t      dns2[4];
+
+    /* Proxy settings (maps to 3DS Config Savegame 0x0368..0x040F) */
+    bool         proxy_enable;
+    bool         proxy_auth;
+    uint16_t     proxy_port;
+    char         proxy_host[WIFI_MAX_PROXY_HOST + 1];
+    char         proxy_user[WIFI_MAX_PROXY_USER + 1];
+    char         proxy_pass[WIFI_MAX_PROXY_PASS + 1];
+
+    /* MTU (576..1500, default 1400) */
     uint16_t     mtu;
 } WifiProfile;
 
@@ -48,12 +67,35 @@ typedef struct {
     size_t       capacity;
 } WifiProfileList;
 
+typedef struct {
+    char    name[DNS_MAX_NAME_LEN + 1];
+    bool    auto_dns;
+    uint8_t dns1[4];
+    uint8_t dns2[4];
+} DnsPreset;
+
+typedef struct {
+    DnsPreset *items;
+    size_t     count;
+    size_t     capacity;
+} DnsPresetList;
+
+/* Wi-Fi profile list operations */
 void profiles_list_init(WifiProfileList *list);
 void profiles_list_free(WifiProfileList *list);
 bool profiles_list_add(WifiProfileList *list, const WifiProfile *profile);
 bool profiles_list_remove(WifiProfileList *list, size_t index);
-
 void profiles_init_default(WifiProfile *p);
+
+/* DNS preset list operations */
+void dns_list_init(DnsPresetList *list);
+void dns_list_free(DnsPresetList *list);
+bool dns_list_add(DnsPresetList *list, const DnsPreset *preset);
+bool dns_list_remove(DnsPresetList *list, size_t index);
+bool dns_presets_load_file(DnsPresetList *list, const char *path, bool create_defaults_if_missing,
+                           char *err_buf, size_t err_sz);
+bool dns_presets_save_file(const DnsPresetList *list, const char *path,
+                           char *err_buf, size_t err_sz);
 
 /* Directory & JSON file persistence */
 bool profiles_ensure_dir(const char *path);
@@ -70,6 +112,7 @@ WifiSecurity wifi_security_from_string(const char *str, size_t pass_len);
 bool         wifi_security_is_wpa(WifiSecurity sec);
 bool         wifi_security_is_wep(WifiSecurity sec);
 WifiSecurity wifi_security_next_ui(WifiSecurity sec);
+WifiSecurity wifi_security_prev_ui(WifiSecurity sec);
 
 bool profiles_parse_ipv4(const char *str, uint8_t out[4]);
 void profiles_format_ipv4(const uint8_t ip[4], char out[16]);

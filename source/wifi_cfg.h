@@ -21,10 +21,12 @@ typedef int32_t  Result;
 /* ============================================================================
  * Nintendo 3DS Config Savegame Wi-Fi Slot Block Constants (3dbrew spec)
  * ============================================================================
- *   Slot 1: Block ID 0x00080000 (size 0xC00)
- *   Slot 2: Block ID 0x00080001 (size 0xC00)
- *   Slot 3: Block ID 0x00080002 (size 0xC00)  <-- Target hot-swap slot
+ *   Slot 1 (idx 0): Block ID 0x00080000 (size 0xC00)
+ *   Slot 2 (idx 1): Block ID 0x00080001 (size 0xC00)
+ *   Slot 3 (idx 2): Block ID 0x00080002 (size 0xC00)  <-- Default hot-swap slot
  */
+#define WIFI_SLOT_COUNT        3
+#define WIFI_DEFAULT_SLOT_IDX  2       /* Slot 3 (0-indexed) */
 #define WIFI_SLOT1_BLK_ID      0x00080000U
 #define WIFI_SLOT2_BLK_ID      0x00080001U
 #define WIFI_SLOT3_BLK_ID      0x00080002U
@@ -52,46 +54,46 @@ typedef struct __attribute__((packed)) {
 
 /* ============================================================================
  * Full Wi-Fi Slot Block Structure (0xC00 = 3072 bytes)
- * Block ID 0x00080002 (Wi-Fi Slot 3)
+ * Block IDs 0x00080000 / 0x00080001 / 0x00080002
  * ============================================================================ */
 typedef struct __attribute__((packed)) {
-    u16               header_flags;     /* 0x0000 (0x002): Header/flags (usually 0x0000; preserved from template) */
-    u16               crc16;            /* 0x0002 (0x002): CRC-16 checksum over 0x0410 bytes [0x0004..0x0413] */
+    u16               header_flags;      /* 0x0000 (0x002): Header/flags (usually 0x0000; preserved from template) */
+    u16               crc16;             /* 0x0002 (0x002): CRC-16 checksum over 0x0410 bytes [0x0004..0x0413] */
 
-    WifiNetworkStruct primary;          /* 0x0004 (0x088): Primary network structure (normal setup) */
-    u8                pad_mid[0x20];    /* 0x008C (0x020): Padding / reserved */
-    WifiNetworkStruct secondary;        /* 0x00AC (0x088): Secondary network structure (WPS setup) */
-    u8                reserved1[0x20C]; /* 0x0134 (0x20C): Reserved / AOSS / extra area (preserved from template) */
+    WifiNetworkStruct primary;           /* 0x0004 (0x088): Primary network structure (normal setup) */
+    u8                pad_mid[0x20];     /* 0x008C (0x020): Padding / reserved */
+    WifiNetworkStruct secondary;         /* 0x00AC (0x088): Secondary network structure (WPS setup) */
+    u8                reserved1[0x20C];  /* 0x0134 (0x20C): Reserved / AOSS / extra area (preserved from template) */
 
     /* IPv4 & DNS settings */
-    u8                auto_ip;          /* 0x0340 (0x001): 1 = DHCP auto-obtain IP, 0 = static IP */
-    u8                auto_dns;         /* 0x0341 (0x001): 1 = auto-obtain DNS, 0 = manual DNS */
-    u8                pad_ip[2];        /* 0x0342 (0x002): Padding */
-    u8                ip_addr[4];       /* 0x0344 (0x004): Static IPv4 address */
-    u8                gateway[4];       /* 0x0348 (0x004): Static gateway IPv4 */
-    u8                subnet_mask[4];   /* 0x034C (0x004): Static subnet mask IPv4 */
-    u8                dns_primary[4];   /* 0x0350 (0x004): Primary DNS IPv4 */
-    u8                dns_secondary[4]; /* 0x0354 (0x004): Secondary DNS IPv4 */
+    u8                auto_ip;           /* 0x0340 (0x001): 1 = DHCP auto-obtain IP, 0 = static IP */
+    u8                auto_dns;          /* 0x0341 (0x001): 1 = auto-obtain DNS, 0 = manual DNS */
+    u8                pad_ip[2];         /* 0x0342 (0x002): Padding */
+    u8                ip_addr[4];        /* 0x0344 (0x004): Static IPv4 address */
+    u8                gateway[4];        /* 0x0348 (0x004): Static gateway IPv4 */
+    u8                subnet_mask[4];    /* 0x034C (0x004): Static subnet mask IPv4 */
+    u8                dns_primary[4];    /* 0x0350 (0x004): Primary DNS IPv4 */
+    u8                dns_secondary[4];  /* 0x0354 (0x004): Secondary DNS IPv4 */
 
     /* Recent session cache (cleared when swapping profile so AC rescans fresh AP/BSSID) */
-    u32               recent_status;    /* 0x0358 (0x004): Recent connection status/meta flags */
-    u8                recent_local_ip[4];/*0x035C (0x004): Recent local IPv4 assigned to 3DS */
-    u8                recent_ap_mac[6]; /* 0x0360 (0x006): Recent AP BSSID (MAC address) */
-    u8                recent_channel;   /* 0x0366 (0x001): Recent Wi-Fi channel (1..14) */
-    u8                pad_recent;       /* 0x0367 (0x001): Padding */
+    u32               recent_status;     /* 0x0358 (0x004): Recent connection status/meta flags */
+    u8                recent_local_ip[4];/* 0x035C (0x004): Recent local IPv4 assigned to 3DS */
+    u8                recent_ap_mac[6];  /* 0x0360 (0x006): Recent AP BSSID (MAC address) */
+    u8                recent_channel;    /* 0x0366 (0x001): Recent Wi-Fi channel (1..14) */
+    u8                pad_recent;        /* 0x0367 (0x001): Padding */
 
     /* Proxy configuration */
-    u8                proxy_enable;     /* 0x0368 (0x001): 0 = disabled, 1 = enabled */
-    u8                proxy_auth;       /* 0x0369 (0x001): 0 = no auth, 1 = basic auth */
-    u16               proxy_port;       /* 0x036A (0x002): Proxy port */
-    char              proxy_host[0x30]; /* 0x036C (0x030): Proxy hostname (max 47 chars + NUL) */
-    u8                pad_proxy[0x34];  /* 0x039C (0x034): Padding */
-    char              proxy_user[0x20]; /* 0x03D0 (0x020): Proxy username */
-    char              proxy_pass[0x20]; /* 0x03F0 (0x020): Proxy password */
+    u8                proxy_enable;      /* 0x0368 (0x001): 0 = disabled, 1 = enabled */
+    u8                proxy_auth;        /* 0x0369 (0x001): 0 = no auth, 1 = basic auth */
+    u16               proxy_port;        /* 0x036A (0x002): Proxy port (1..65535; 1 when disabled) */
+    char              proxy_host[0x30];  /* 0x036C (0x030): Proxy hostname (max 47 chars + NUL) */
+    u8                pad_proxy[0x34];   /* 0x039C (0x034): Padding */
+    char              proxy_user[0x20];  /* 0x03D0 (0x020): Proxy username (max 31 chars + NUL) */
+    char              proxy_pass[0x20];  /* 0x03F0 (0x020): Proxy password (max 31 chars + NUL) */
 
     /* MTU & end of CRC-16 region */
-    u8                pad_mtu[2];       /* 0x0410 (0x002): Padding */
-    u16               mtu;              /* 0x0412 (0x002): MTU value (576..1500, default 1400) */
+    u8                pad_mtu[2];        /* 0x0410 (0x002): Padding */
+    u16               mtu;               /* 0x0412 (0x002): MTU value (576..1500, default 1400) */
     /* --- End of 0x0410-byte CRC-16 coverage (0x0004 + 0x0410 = 0x0414) --- */
 
     u8                tail_reserved[0x7EC]; /* 0x0414 (0x7EC): Trailing reserved bytes to 0x0C00 */
@@ -107,34 +109,47 @@ _Static_assert(offsetof(WifiSlotBlock, auto_ip)       == 0x0340, "auto_ip offset
 _Static_assert(offsetof(WifiSlotBlock, ip_addr)       == 0x0344, "ip_addr offset mismatch");
 _Static_assert(offsetof(WifiSlotBlock, recent_ap_mac) == 0x0360, "recent_ap_mac offset mismatch");
 _Static_assert(offsetof(WifiSlotBlock, proxy_enable)  == 0x0368, "proxy_enable offset mismatch");
+_Static_assert(offsetof(WifiSlotBlock, proxy_host)    == 0x036C, "proxy_host offset mismatch");
+_Static_assert(offsetof(WifiSlotBlock, proxy_user)    == 0x03D0, "proxy_user offset mismatch");
+_Static_assert(offsetof(WifiSlotBlock, proxy_pass)    == 0x03F0, "proxy_pass offset mismatch");
 _Static_assert(offsetof(WifiSlotBlock, mtu)           == 0x0412, "mtu offset mismatch");
 _Static_assert(offsetof(WifiSlotBlock, tail_reserved) == 0x0414, "tail_reserved offset mismatch");
 
 /* CRC-16 variant selector (auto-detected from existing NAND slot, defaults to ARC) */
 typedef enum {
-    WIFI_CRC_ARC = 0,    /* Poly 0xA001 reflected, init 0x0000 (3DS/GBATEK standard) */
+    WIFI_CRC_ARC    = 0, /* Poly 0xA001 reflected, init 0x0000 (3DS/GBATEK standard) */
     WIFI_CRC_MODBUS = 1  /* Poly 0xA001 reflected, init 0xFFFF */
 } WifiCrcMode;
 
 typedef struct {
-    bool connected;
-    bool cancelled;
-    u32  ac_status;
-    u32  wifi_strength;
-    u32  last_error;
-    u32  detail_error;
+    bool        occupied;      /* true if slot has a configured SSID in NAND */
+    bool        backup_exists; /* true if slotN_backup.bin exists on SD */
+    WifiProfile profile;       /* decoded snapshot of the NAND slot */
+} WifiSlotSummary;
+
+typedef struct {
+    bool   connected;
+    bool   cancelled;
+    u32    ac_status;
+    u32    wifi_strength;
+    u32    last_error;
+    u32    detail_error;
     Result result;
-    char ip_str[16];
-    char active_ssid[WIFI_MAX_SSID_LEN + 1];
-    u32  active_ssid_len;
+    char   ip_str[16];
+    char   active_ssid[WIFI_MAX_SSID_LEN + 1];
+    u32    active_ssid_len;
 } WifiConnectReport;
 
 /* Pure buffer helpers (portable / testable on host and 3DS) */
+u32         wifi_slot_blk_id(int slot_idx);
+void        wifi_slot_backup_path(int slot_idx, char *out, size_t out_sz);
 u16         wifi_crc16_arc(const u8 *data, size_t len);
 u16         wifi_crc16_modbus(const u8 *data, size_t len);
 WifiCrcMode wifi_slot_detect_crc_mode(const WifiSlotBlock *slot);
 bool        wifi_slot_apply_profile(WifiSlotBlock *slot, const WifiProfile *profile, WifiCrcMode crc_mode);
-bool        wifi_slot_extract_profile(const WifiSlotBlock *slot, WifiProfile *out_profile);
+bool        wifi_slot_apply_dns_only(WifiSlotBlock *slot, const DnsPreset *dns, WifiCrcMode crc_mode);
+void        wifi_slot_clear_block(WifiSlotBlock *slot, WifiCrcMode crc_mode);
+bool        wifi_slot_extract_profile(const WifiSlotBlock *slot, int slot_idx, WifiProfile *out_profile);
 
 #ifdef __3DS__
 
@@ -149,14 +164,18 @@ Result wifi_cfgi_get_blk8(u32 size, u32 blk_id, void *out_data);
 Result wifi_cfgi_set_blk8(u32 size, u32 blk_id, const void *in_data);
 Result wifi_cfgi_update_savegame(void);
 
-/* Slot 3 high-level operations */
-Result wifi_slot3_read(WifiSlotBlock *out_slot);
-Result wifi_slot3_write_raw(const WifiSlotBlock *slot);
-Result wifi_slot3_backup(const char *path, bool overwrite, bool *out_created);
-Result wifi_slot3_restore(const char *path);
-bool   wifi_slot3_backup_exists(const char *path);
-Result wifi_slot3_apply_and_commit(const WifiProfile *profile);
-Result wifi_slot3_import_profile(WifiProfile *out_profile);
+/* Multi-slot (0=Slot 1, 1=Slot 2, 2=Slot 3) NAND operations */
+Result wifi_slot_read(int slot_idx, WifiSlotBlock *out_slot);
+Result wifi_slot_write_raw(int slot_idx, const WifiSlotBlock *slot);
+bool   wifi_slot_backup_exists(int slot_idx);
+Result wifi_slot_backup(int slot_idx, bool overwrite, bool *out_created);
+Result wifi_slot_restore(int slot_idx);
+Result wifi_slot_apply_and_commit(int slot_idx, const WifiProfile *profile);
+Result wifi_slot_apply_dns_commit(int slot_idx, const DnsPreset *dns);
+Result wifi_slots_apply_dns_all(const DnsPreset *dns, int *out_updated);
+Result wifi_slot_clear_commit(int slot_idx);
+Result wifi_slot_import_profile(int slot_idx, WifiProfile *out_profile);
+void   wifi_slots_load_all(WifiSlotSummary slots[WIFI_SLOT_COUNT]);
 
 /* AC:U / SOC status & hot-reconnect */
 typedef void (*WifiConnectProgressFn)(const char *stage, u32 elapsed_ms, u32 ac_status, void *user_ctx);
@@ -164,9 +183,10 @@ typedef void (*WifiConnectProgressFn)(const char *stage, u32 elapsed_ms, u32 ac_
 Result wifi_net_init(void);
 void   wifi_net_exit(void);
 void   wifi_net_query_status(WifiConnectReport *report);
-Result wifi_net_reconnect_slot3(WifiConnectReport *report,
-                                WifiConnectProgressFn progress_cb,
-                                void *user_ctx);
+Result wifi_net_reconnect_slot(int slot_idx,
+                               WifiConnectReport *report,
+                               WifiConnectProgressFn progress_cb,
+                               void *user_ctx);
 
 #endif /* __3DS__ */
 
