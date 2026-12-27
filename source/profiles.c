@@ -27,16 +27,33 @@ void profiles_list_free(WifiProfileList *list) {
     list->capacity = 0;
 }
 
+static bool profiles_list_grow(WifiProfileList *list) {
+    if (list->count < list->capacity) return true;
+    size_t new_cap = list->capacity ? list->capacity * 2 : 16;
+    WifiProfile *ni = (WifiProfile *)realloc(list->items, new_cap * sizeof(WifiProfile));
+    if (!ni) return false;
+    list->items    = ni;
+    list->capacity = new_cap;
+    return true;
+}
+
 bool profiles_list_add(WifiProfileList *list, const WifiProfile *profile) {
     if (!list || !profile) return false;
-    if (list->count == list->capacity) {
-        size_t new_cap = list->capacity ? list->capacity * 2 : 16;
-        WifiProfile *ni = (WifiProfile *)realloc(list->items, new_cap * sizeof(WifiProfile));
-        if (!ni) return false;
-        list->items    = ni;
-        list->capacity = new_cap;
-    }
+    if (!profiles_list_grow(list)) return false;
     list->items[list->count++] = *profile;
+    return true;
+}
+
+bool profiles_list_insert(WifiProfileList *list, size_t index, const WifiProfile *profile) {
+    if (!list || !profile) return false;
+    if (index > list->count) index = list->count;
+    if (!profiles_list_grow(list)) return false;
+    if (index < list->count) {
+        memmove(&list->items[index + 1], &list->items[index],
+                (list->count - index) * sizeof(WifiProfile));
+    }
+    list->items[index] = *profile;
+    list->count++;
     return true;
 }
 
@@ -48,6 +65,26 @@ bool profiles_list_remove(WifiProfileList *list, size_t index) {
     }
     list->count--;
     return true;
+}
+
+bool profiles_list_swap(WifiProfileList *list, size_t a, size_t b) {
+    if (!list || a >= list->count || b >= list->count) return false;
+    if (a == b) return true;
+    WifiProfile tmp = list->items[a];
+    list->items[a]  = list->items[b];
+    list->items[b]  = tmp;
+    return true;
+}
+
+int profiles_list_find_by_ssid(const WifiProfileList *list, const uint8_t *ssid, uint8_t ssid_len) {
+    if (!list || !ssid || ssid_len == 0) return -1;
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].ssid_len == ssid_len &&
+            memcmp(list->items[i].ssid, ssid, ssid_len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
 }
 
 void profiles_init_default(WifiProfile *p) {
@@ -311,6 +348,31 @@ bool profiles_ensure_dir(const char *path) {
     return true;
 }
 
+bool profiles_file_exists(const char *path) {
+    if (!path) return false;
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+static bool write_text_direct(const char *path, const char *text, size_t len,
+                              char *err_buf, size_t err_sz) {
+    FILE *fp = fopen(path, "wb");
+    if (!fp) {
+        if (err_buf && err_sz > 0) {
+            snprintf(err_buf, err_sz, "打开文件写入失败 (errno=%d)", errno);
+        }
+        return false;
+    }
+    size_t written = fwrite(text, 1, len, fp);
+    int flush_ok = (fflush(fp) == 0);
+    int close_ok = (fclose(fp) == 0);
+    if (written != len || !flush_ok || !close_ok) {
+        set_err(err_buf, err_sz, "直接写入 SD 卡不完整");
+        return false;
+    }
+    return true;
+}
+
 static bool write_text_atomic(const char *path, const char *text, char *err_buf, size_t err_sz) {
     const char *slash = strrchr(path, '/');
     if (slash && slash > path) {
@@ -322,37 +384,42 @@ static bool write_text_atomic(const char *path, const char *text, char *err_buf,
         profiles_ensure_dir(dir);
     }
 
+    size_t len = strlen(text);
     char tmp_path[280];
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
 
     FILE *fp = fopen(tmp_path, "wb");
     if (!fp) {
-        set_err(err_buf, err_sz, "无法创建临时写入文件");
-        return false;
+        return write_text_direct(path, text, len, err_buf, err_sz);
     }
-    size_t len = strlen(text);
     size_t written = fwrite(text, 1, len, fp);
     int flush_ok = (fflush(fp) == 0);
-    fclose(fp);
+    int close_ok = (fclose(fp) == 0);
 
-    if (written != len || !flush_ok) {
+    if (written != len || !flush_ok || !close_ok) {
         remove(tmp_path);
-        set_err(err_buf, err_sz, "写入 SD 卡不完整");
-        return false;
+        return write_text_direct(path, text, len, err_buf, err_sz);
     }
 
     remove(path);
     if (rename(tmp_path, path) != 0) {
         remove(tmp_path);
-        set_err(err_buf, err_sz, "替换目标文件失败");
-        return false;
+        return write_text_direct(path, text, len, err_buf, err_sz);
     }
     return true;
 }
 
 static char *read_entire_file(const char *path, char *err_buf, size_t err_sz) {
     FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
+    if (!fp) {
+        /* Recover from interrupted .tmp save if present. */
+        char tmp_path[280];
+        snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+        if (rename(tmp_path, path) == 0) {
+            fp = fopen(path, "rb");
+        }
+        if (!fp) return NULL;
+    }
     if (fseek(fp, 0, SEEK_END) != 0) {
         fclose(fp);
         set_err(err_buf, err_sz, "读取文件长度失败");
@@ -378,12 +445,6 @@ static char *read_entire_file(const char *path, char *err_buf, size_t err_sz) {
     return buf;
 }
 
-bool profiles_file_exists(const char *path) {
-    if (!path) return false;
-    struct stat st;
-    return stat(path, &st) == 0;
-}
-
 static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
     if (!cJSON_IsObject(obj) || !out) return false;
     profiles_init_default(out);
@@ -396,13 +457,6 @@ static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
     memcpy(out->ssid, j_ssid->valuestring, slen);
     out->ssid[slen] = '\0';
     out->ssid_len   = (uint8_t)slen;
-
-    const cJSON *j_name = cJSON_GetObjectItem(obj, "name");
-    if (cJSON_IsString(j_name) && j_name->valuestring[0] != '\0') {
-        snprintf(out->name, sizeof(out->name), "%s", j_name->valuestring);
-    } else {
-        snprintf(out->name, sizeof(out->name), "%s", (const char *)out->ssid);
-    }
 
     const cJSON *j_pass = cJSON_GetObjectItem(obj, "password");
     if (cJSON_IsString(j_pass)) {
@@ -441,7 +495,6 @@ static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
         out->auto_dns = out->dhcp && profiles_ipv4_is_zero(out->dns1);
     }
 
-    /* Optional proxy fields */
     const cJSON *j_pe = cJSON_GetObjectItem(obj, "proxy_enable");
     const cJSON *j_pa = cJSON_GetObjectItem(obj, "proxy_auth");
     const cJSON *j_pp = cJSON_GetObjectItem(obj, "proxy_port");
@@ -483,7 +536,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
         set_err(err_buf, err_sz, "构建 JSON 内存不足");
         return false;
     }
-    cJSON_AddNumberToObject(root, "version", 2);
+    cJSON_AddNumberToObject(root, "version", 3);
     cJSON_AddItemToObject(root, "profiles", arr);
 
     for (size_t i = 0; i < list->count; i++) {
@@ -494,7 +547,6 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
             set_err(err_buf, err_sz, "内存不足");
             return false;
         }
-        cJSON_AddStringToObject(obj, "name", p->name);
         cJSON_AddStringToObject(obj, "ssid", (const char *)p->ssid);
         cJSON_AddStringToObject(obj, "security", wifi_security_to_string(p->security));
         cJSON_AddStringToObject(obj, "password", p->password);

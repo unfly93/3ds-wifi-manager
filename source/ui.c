@@ -25,6 +25,8 @@
 #define COL_PURPLE_BD   RGB8(196, 181, 253)
 #define COL_AMBER_BG    RGB8(154, 72, 12)
 #define COL_AMBER_BD    RGB8(253, 186, 116)
+#define COL_TEAL_BG     RGB8(15, 118, 110)
+#define COL_TEAL_BD     RGB8(94, 234, 212)
 #define COL_RED_BG      RGB8(185, 28, 28)
 #define COL_RED_BD      RGB8(252, 165, 165)
 
@@ -109,14 +111,16 @@ static int calc_scroll_start(int selected, int total, int visible) {
 static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot) {
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, COL_TOP_BG);
     fb_fill_rect(GFX_TOP, 0, 0, 400, 24, COL_HEADER_BG);
-    font12_draw_line(GFX_TOP, 8, 6, 128, RGB8(255, 255, 255), "3DS Wi-Fi Manager");
+    font12_draw_line(GFX_TOP, 8, 6, 126, RGB8(255, 255, 255), "3DS Wi-Fi Manager");
 
     const char *svc = (st && st->cfg_svc) ? st->cfg_svc : "none";
-    bool svc_ok = (strcmp(svc, "none") != 0);
+    bool aci_ok = (st && st->aci_ready);
+    bool svc_ok = (aci_ok || strcmp(svc, "none") != 0);
+    const char *badge_txt = aci_ok ? "ac:i" : (svc_ok ? svc : "无权");
     draw_badge(GFX_TOP, 134, 4, 38, 16,
-               svc_ok ? RGB8(22, 101, 52) : COL_RED_BG,
-               svc_ok ? COL_GREEN_BD : COL_RED_BD,
-               RGB8(255, 255, 255), svc_ok ? svc : "无权");
+               aci_ok ? RGB8(22, 101, 52) : (svc_ok ? COL_AMBER_BG : COL_RED_BG),
+               aci_ok ? COL_GREEN_BD : (svc_ok ? COL_AMBER_BD : COL_RED_BD),
+               RGB8(255, 255, 255), badge_txt);
 
     /* Live online indicator + IP integrated directly into header bar */
     const WifiConnectReport *net = st ? st->net : NULL;
@@ -187,13 +191,13 @@ static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot)
             }
         } else {
             font12_draw_line(GFX_TOP, x + 6, y + 31, w - 12, COL_TEXT_MUTED, "<空槽位>");
-            font12_draw_line(GFX_TOP, x + 6, y + 50, w - 12, RGB8(100, 116, 139), "可直接写入配置");
+            font12_draw_line(GFX_TOP, x + 6, y + 50, w - 12, RGB8(100, 116, 139), "按 X 新建或换入");
         }
     }
 }
 
 /* ============================================================================
- * Main Screen Top Lower Card (y=112..234, h=122): Detail + Preview + Log
+ * Main Screen Top Lower Card (y=112..234, h=122): Selected Row Detail + Log
  * ============================================================================ */
 static void draw_main_top(const UiMainState *st) {
     int slot = st ? st->target_slot : WIFI_DEFAULT_SLOT_IDX;
@@ -201,14 +205,37 @@ static void draw_main_top(const UiMainState *st) {
 
     fb_draw_card(GFX_TOP, 10, 112, 380, 122, COL_CARD_BG, COL_CARD_BD);
 
-    const WifiProfileList *list = st ? st->profiles : NULL;
-    int sel = st ? st->selected_profile : 0;
-    if (list && list->count > 0 && sel >= 0 && sel < (int)list->count) {
-        const WifiProfile *p = &list->items[sel];
+    int sel_row = st ? st->selected_row : 0;
+    const WifiProfile *p = NULL;
+    bool is_builtin_row = (sel_row >= 0 && sel_row < WIFI_SLOT_COUNT);
+    bool slot_occupied  = false;
+
+    if (is_builtin_row) {
+        if (st && st->slots && st->slots[sel_row].occupied) {
+            p = &st->slots[sel_row].profile;
+            slot_occupied = true;
+        }
+    } else if (st && st->profiles) {
+        int sd_idx = sel_row - WIFI_SLOT_COUNT;
+        if (sd_idx >= 0 && sd_idx < (int)st->profiles->count) {
+            p = &st->profiles->items[sd_idx];
+        }
+    }
+
+    if (p) {
         bool is_utf8 = profiles_has_non_ascii(p->ssid, p->ssid_len);
 
-        /* Row 1: Name + badges + SSID byte length */
-        font12_draw_line(GFX_TOP, 18, 118, 224, COL_TEXT_MAIN, p->name);
+        /* Row 1: Source badge ([槽位 N] or [备选 #N]) + SSID + flags */
+        char src_lbl[20];
+        if (is_builtin_row) {
+            snprintf(src_lbl, sizeof(src_lbl), "槽位%d", sel_row + 1);
+            draw_badge(GFX_TOP, 18, 116, 42, 16, COL_GREEN_BG, COL_GREEN_BD,
+                       RGB8(255, 255, 255), src_lbl);
+        } else {
+            snprintf(src_lbl, sizeof(src_lbl), "备#%d", sel_row + 1);
+            draw_badge(GFX_TOP, 18, 116, 42, 16, RGB8(45, 58, 84), COL_BLUE_BD,
+                       RGB8(255, 255, 255), src_lbl);
+        }
 
         int rx = 382;
         char blen[16];
@@ -227,70 +254,88 @@ static void draw_main_top(const UiMainState *st) {
                    is_utf8 ? RGB8(103, 232, 249) : RGB8(71, 85, 105),
                    RGB8(255, 255, 255), is_utf8 ? "UTF-8" : "ASCII");
 
-        /* Row 2: SSID + Plaintext Password (always visible!) */
-        char sline[96];
-        snprintf(sline, sizeof(sline), "SSID: %s", (const char *)p->ssid);
-        font12_draw_line(GFX_TOP, 18, 136, 194, COL_TEXT_INFO, sline);
+        font12_draw_line(GFX_TOP, 66, 118, rx - 72, COL_TEXT_MAIN, (const char *)p->ssid);
 
-        char pline[96];
+        /* Row 2: Plaintext Password + Security */
+        char pline[112];
         if (p->security == WIFI_SEC_OPEN) {
-            snprintf(pline, sizeof(pline), "密码: <开放无密码>");
-            font12_draw_line(GFX_TOP, 216, 136, 166, COL_TEXT_MUTED, pline);
+            snprintf(pline, sizeof(pline), "加密: %s    密码: <开放无密码>",
+                     wifi_security_to_string(p->security));
+            font12_draw_line(GFX_TOP, 18, 137, 364, COL_TEXT_INFO, pline);
         } else {
-            snprintf(pline, sizeof(pline), "密码: %s", p->password[0] ? p->password : "<空>");
-            font12_draw_line(GFX_TOP, 216, 136, 166, COL_TEXT_WARN, pline);
+            snprintf(pline, sizeof(pline), "加密: %s    密码: %s",
+                     wifi_security_short_name(p->security),
+                     p->password[0] ? p->password : "<空>");
+            font12_draw_line(GFX_TOP, 18, 137, 364, COL_TEXT_WARN, pline);
         }
 
-        /* Row 3: Security + IP + DNS + Proxy/MTU */
+        /* Row 3: IP + DNS + Proxy + MTU */
         char d1[16], ip[16];
         profiles_format_ipv4(p->dns1, d1);
         profiles_format_ipv4(p->ip, ip);
         char nline[144];
         if (p->proxy_enable) {
-            snprintf(nline, sizeof(nline), "%s | %s | DNS:%s | 代理:%s:%u",
-                     wifi_security_short_name(p->security),
+            snprintf(nline, sizeof(nline), "IP:%s | DNS:%s | 代理:%s:%u | MTU:%u",
                      p->dhcp ? "DHCP" : ip,
                      p->auto_dns ? "自动" : d1,
-                     p->proxy_host, (unsigned)p->proxy_port);
+                     p->proxy_host, (unsigned)p->proxy_port,
+                     (unsigned)p->mtu);
         } else {
-            snprintf(nline, sizeof(nline), "%s | IP:%s | DNS:%s | 代理:关 | MTU:%u",
-                     wifi_security_short_name(p->security),
+            snprintf(nline, sizeof(nline), "IP:%s | DNS:%s | 代理:关 | MTU:%u",
                      p->dhcp ? "DHCP" : ip,
                      p->auto_dns ? "自动" : d1,
                      (unsigned)p->mtu);
         }
-        font12_draw_line(GFX_TOP, 18, 154, 364, COL_TEXT_SUB, nline);
+        font12_draw_line(GFX_TOP, 18, 155, 364, COL_TEXT_SUB, nline);
 
-        /* Row 4: Live Connect Progress Bar OR Action Overwrite Preview Bar */
+        /* Row 4: Live Connect Progress Bar OR Action Preview Bar */
+        if (st && st->busy_banner && st->busy_banner[0] != '\0') {
+            fb_draw_card(GFX_TOP, 16, 174, 368, 26, RGB8(24, 36, 56), COL_BLUE_BD);
+            font12_draw_line(GFX_TOP, 22, 180, 222, COL_TEXT_WARN, st->busy_banner);
+            fb_draw_progress(GFX_TOP, 248, 181, 130, 12, st->busy_progress,
+                             RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
+        } else if (is_builtin_row) {
+            fb_draw_card(GFX_TOP, 16, 174, 368, 26, RGB8(15, 52, 42), COL_GREEN_BD);
+            char prev[128];
+            snprintf(prev, sizeof(prev), "按 A: 直接连接 槽位 %d  ·  X: 编辑  ·  L/R: 上下调序",
+                     sel_row + 1);
+            font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_OK, prev);
+        } else {
+            bool target_occ   = (st->slots && st->slots[slot].occupied);
+            bool need_confirm = (slot != WIFI_DEFAULT_SLOT_IDX && target_occ);
+            fb_draw_card(GFX_TOP, 16, 174, 368, 26,
+                         need_confirm ? RGB8(66, 38, 14) : RGB8(15, 52, 42),
+                         need_confirm ? COL_AMBER_BD : COL_GREEN_BD);
+            char prev[128];
+            if (need_confirm) {
+                snprintf(prev, sizeof(prev), "按 A: 换入槽位 %d (弹窗确认，原槽自动归档至末尾)",
+                         slot + 1);
+                font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_WARN, prev);
+            } else if (target_occ) {
+                snprintf(prev, sizeof(prev), "按 A: 换入槽位 %d 并连接 (原槽自动归档至末尾)",
+                         slot + 1);
+                font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_OK, prev);
+            } else {
+                snprintf(prev, sizeof(prev), "按 A: 写入空槽位 %d 并立即连接", slot + 1);
+                font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_OK, prev);
+            }
+        }
+    } else if (is_builtin_row && !slot_occupied) {
+        char src_lbl[20];
+        snprintf(src_lbl, sizeof(src_lbl), "槽位%d", sel_row + 1);
+        draw_badge(GFX_TOP, 18, 116, 42, 16, RGB8(45, 55, 75), COL_BTN_BD,
+                   COL_TEXT_MUTED, src_lbl);
+        font12_draw_line(GFX_TOP, 66, 118, 310, COL_TEXT_MUTED, "<当前内置槽位为空>");
+
         if (st && st->busy_banner && st->busy_banner[0] != '\0') {
             fb_draw_card(GFX_TOP, 16, 174, 368, 26, RGB8(24, 36, 56), COL_BLUE_BD);
             font12_draw_line(GFX_TOP, 22, 180, 222, COL_TEXT_WARN, st->busy_banner);
             fb_draw_progress(GFX_TOP, 248, 181, 130, 12, st->busy_progress,
                              RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
         } else {
-            bool need_confirm = (slot != WIFI_DEFAULT_SLOT_IDX && st->slots && st->slots[slot].occupied);
-            fb_draw_card(GFX_TOP, 16, 174, 368, 26,
-                         need_confirm ? RGB8(66, 38, 14) : RGB8(15, 52, 42),
-                         need_confirm ? COL_AMBER_BD : COL_GREEN_BD);
-            char prev[128];
-            if (need_confirm) {
-                snprintf(prev, sizeof(prev), "按 A: [%s] -> 覆写 槽位 %d (非空, 弹窗确认)",
-                         (const char *)p->ssid, slot + 1);
-                font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_WARN, prev);
-            } else {
-                snprintf(prev, sizeof(prev), "按 A: [%s] -> 覆写 槽位 %d 并立即重连",
-                         (const char *)p->ssid, slot + 1);
-                font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_OK, prev);
-            }
-        }
-    } else {
-        if (st && st->busy_banner && st->busy_banner[0] != '\0') {
-            font12_draw_line(GFX_TOP, 22, 144, 356, COL_TEXT_WARN, st->busy_banner);
-            fb_draw_progress(GFX_TOP, 22, 166, 356, 14, st->busy_progress,
-                             RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
-        } else {
-            font12_draw_text(GFX_TOP, 22, 136, 356, COL_TEXT_MUTED,
-                             "配置库为空。\n请点击下屏 [+ 新建 Wi-Fi 配置] 添加新网络，\n或按 [Y] 打开槽位管理操作主机槽位。");
+            font12_draw_text(GFX_TOP, 18, 140, 364, COL_TEXT_SUB,
+                             "按 [X] 可直接在此槽位新建 Wi-Fi，\n"
+                             "或选中下方 [备选] Wi-Fi 按 [A] 换入，或点 [备份/恢复] 还原。");
         }
     }
 
@@ -302,49 +347,75 @@ static void draw_main_top(const UiMainState *st) {
         font12_draw_line(GFX_TOP, 28, 211, 354, lc, last->text);
     } else {
         font12_draw_line(GFX_TOP, 18, 211, 364, COL_TEXT_MUTED,
-                         "左/右 或 L/R 切换目标槽位 · A 写入并连接");
+                         "左/右切目标槽位 · L/R调整顺序 · A连接/换槽 · Y直连目标槽");
     }
 }
 
 /* ============================================================================
- * Main Screen Bottom (320 x 240 · Clean 7-Row List + 2 Touch Buttons + Legend)
+ * Main Screen Bottom (320 x 240):
+ *   Unified Priority List (Rows 1..3 = NAND Slots, Rows 4+ = SD Backup List)
+ *   + 3 Dedicated Touch Buttons + 1-Line Key Legend
  * ============================================================================ */
 static void draw_main_bottom(const UiMainState *st) {
     fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
 
-    /* 1. Spacious SD Card Profile List Card (x=8, y=8, w=304, h=172 -> 7 rows) */
+    /* 1. Unified Priority List Card (x=8, y=8, w=304, h=172 -> 7 rows) */
     fb_draw_card(GFX_BOTTOM, 8, 8, 304, 172, COL_CARD_BG, COL_CARD_BD);
 
-    const WifiProfileList *list = st ? st->profiles : NULL;
-    int total = list ? (int)list->count : 0;
-    int sel   = st ? st->selected_profile : 0;
+    const WifiProfileList *sd_list = st ? st->profiles : NULL;
+    int sd_count   = sd_list ? (int)sd_list->count : 0;
+    int total_rows = WIFI_SLOT_COUNT + sd_count;
+    int sel        = st ? st->selected_row : 0;
+    int tgt_slot   = st ? st->target_slot : WIFI_DEFAULT_SLOT_IDX;
     if (sel < 0) sel = 0;
-    if (total > 0 && sel >= total) sel = total - 1;
+    if (sel >= total_rows) sel = total_rows - 1;
 
-    if (total == 0) {
-        font12_draw_centered(GFX_BOTTOM, 12, 20, 296, 148, COL_TEXT_MUTED,
-                             "暂无 Wi-Fi 配置 · 请点击下方 [+ 新建 Wi-Fi 配置]");
-    } else {
-        int start = calc_scroll_start(sel, total, MAIN_LIST_ROWS);
-        bool has_scroll = (total > MAIN_LIST_ROWS);
-        int row_w = has_scroll ? 290 : 296;
+    int start = calc_scroll_start(sel, total_rows, MAIN_LIST_ROWS);
+    bool has_scroll = (total_rows > MAIN_LIST_ROWS);
+    int row_w = has_scroll ? 290 : 296;
 
-        for (int row = 0; row < MAIN_LIST_ROWS; row++) {
-            int idx = start + row;
-            if (idx >= total) break;
-            int y = 13 + row * 23;
-            bool is_sel = (idx == sel);
-            const WifiProfile *p = &list->items[idx];
+    for (int row = 0; row < MAIN_LIST_ROWS; row++) {
+        int idx = start + row;
+        if (idx >= total_rows) break;
+        int y = 13 + row * 23;
+        bool is_sel = (idx == sel);
 
-            if (is_sel) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, row_w, 22, COL_BLUE_BG);
-                fb_fill_rect(GFX_BOTTOM, 12, y, 3, 22, COL_BLUE_BD);
-            } else if (row & 1) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, row_w, 22, COL_CARD_ALT);
-            }
+        if (is_sel) {
+            fb_fill_rect(GFX_BOTTOM, 12, y, row_w, 22, COL_BLUE_BG);
+            fb_fill_rect(GFX_BOTTOM, 12, y, 3, 22, COL_BLUE_BD);
+        } else if (row & 1) {
+            fb_fill_rect(GFX_BOTTOM, 12, y, row_w, 22, COL_CARD_ALT);
+        }
 
-            int right_edge = 12 + row_w - 4;
-            int sec_w = 54;
+        /* Subtle separator line between NAND Slots (0..2) and SD Overflow (3+) */
+        if (idx == WIFI_SLOT_COUNT && row > 0) {
+            fb_fill_rect(GFX_BOTTOM, 12, y - 1, row_w, 1, COL_BLUE_BD);
+        }
+
+        const WifiProfile *p = NULL;
+        bool is_slot = (idx < WIFI_SLOT_COUNT);
+        char tag[24];
+
+        if (is_slot) {
+            bool occ = (st && st->slots && st->slots[idx].occupied);
+            bool is_tgt = (idx == tgt_slot);
+            if (occ) p = &st->slots[idx].profile;
+            snprintf(tag, sizeof(tag), "槽%d", idx + 1);
+            draw_badge(GFX_BOTTOM, 17, y + 3, 30, 16,
+                       is_tgt ? COL_GREEN_BG : (occ ? RGB8(30, 64, 120) : RGB8(36, 44, 62)),
+                       is_tgt ? COL_GREEN_BD : (occ ? COL_BLUE_BD : COL_BTN_BD),
+                       occ ? RGB8(255, 255, 255) : COL_TEXT_MUTED, tag);
+        } else {
+            p = &sd_list->items[idx - WIFI_SLOT_COUNT];
+            snprintf(tag, sizeof(tag), "备%d", idx + 1);
+            draw_badge(GFX_BOTTOM, 17, y + 3, 30, 16,
+                       RGB8(42, 48, 66), RGB8(82, 96, 124),
+                       COL_TEXT_SUB, tag);
+        }
+
+        int right_edge = 12 + row_w - 4;
+        if (p) {
+            int sec_w = 52;
             int sec_x = right_edge - sec_w;
             draw_badge(GFX_BOTTOM, sec_x, y + 3, sec_w, 16,
                        is_sel ? RGB8(29, 78, 216) : RGB8(30, 41, 59),
@@ -368,32 +439,37 @@ static void draw_main_bottom(const UiMainState *st) {
                 tx_limit = p_x - 4;
             }
 
-            char rtxt[80];
-            snprintf(rtxt, sizeof(rtxt), "%02d. %s", idx + 1, p->name);
-            font12_draw_line(GFX_BOTTOM, 19, y + 5, tx_limit - 19,
-                             is_sel ? RGB8(255, 255, 255) : COL_TEXT_MAIN, rtxt);
-        }
-
-        if (has_scroll) {
-            int track_x = 305, track_y = 13, track_h = 160;
-            fb_fill_rect(GFX_BOTTOM, track_x, track_y, 3, track_h, RGB8(36, 44, 62));
-            int thumb_h = (track_h * MAIN_LIST_ROWS) / total;
-            if (thumb_h < 16) thumb_h = 16;
-            int thumb_y = track_y + ((track_h - thumb_h) * start) / (total - MAIN_LIST_ROWS);
-            fb_fill_rect(GFX_BOTTOM, track_x, thumb_y, 3, thumb_h, COL_BLUE_BD);
+            font12_draw_line(GFX_BOTTOM, 52, y + 5, tx_limit - 52,
+                             is_sel ? RGB8(255, 255, 255) : COL_TEXT_MAIN,
+                             (const char *)p->ssid);
+        } else {
+            font12_draw_line(GFX_BOTTOM, 52, y + 5, right_edge - 52,
+                             is_sel ? COL_TEXT_SUB : COL_TEXT_MUTED, "<空槽位>");
         }
     }
 
-    /* 2. Two Dedicated Spacious Touch Buttons (y=186..214) */
-    fb_draw_card(GFX_BOTTOM, 8, 186, 150, 28, COL_BLUE_BG, COL_BLUE_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 186, 150, 28, RGB8(255, 255, 255), "+ 新建 Wi-Fi 配置");
+    if (has_scroll) {
+        int track_x = 305, track_y = 13, track_h = 160;
+        fb_fill_rect(GFX_BOTTOM, track_x, track_y, 3, track_h, RGB8(36, 44, 62));
+        int thumb_h = (track_h * MAIN_LIST_ROWS) / total_rows;
+        if (thumb_h < 16) thumb_h = 16;
+        int thumb_y = track_y + ((track_h - thumb_h) * start) / (total_rows - MAIN_LIST_ROWS);
+        fb_fill_rect(GFX_BOTTOM, track_x, thumb_y, 3, thumb_h, COL_BLUE_BD);
+    }
 
-    fb_draw_card(GFX_BOTTOM, 164, 186, 148, 28, COL_AMBER_BG, COL_AMBER_BD);
-    font12_draw_centered(GFX_BOTTOM, 164, 186, 148, 28, RGB8(255, 255, 255), "快捷 DNS / 槽位管理");
+    /* 2. Three Dedicated Touch Buttons (y=186..214, zero physical-key duplication) */
+    fb_draw_card(GFX_BOTTOM, 8, 186, 98, 28, COL_BLUE_BG, COL_BLUE_BD);
+    font12_draw_centered(GFX_BOTTOM, 8, 186, 98, 28, RGB8(255, 255, 255), "+ 新建 Wi-Fi");
+
+    fb_draw_card(GFX_BOTTOM, 111, 186, 98, 28, COL_TEAL_BG, COL_TEAL_BD);
+    font12_draw_centered(GFX_BOTTOM, 111, 186, 98, 28, RGB8(255, 255, 255), "修改 DNS");
+
+    fb_draw_card(GFX_BOTTOM, 214, 186, 98, 28, COL_PURPLE_BG, COL_PURPLE_BD);
+    font12_draw_centered(GFX_BOTTOM, 214, 186, 98, 28, RGB8(255, 255, 255), "备份 / 恢复");
 
     /* 3. Single Clean Physical Key Legend */
-    font12_draw_centered(GFX_BOTTOM, 4, 220, 312, 16, COL_TEXT_MUTED,
-                         "A:覆写连接  X:编辑  Y:DNS/槽位  SEL:删除  START:退出");
+    font12_draw_centered(GFX_BOTTOM, 2, 220, 316, 16, COL_TEXT_MUTED,
+                         "A:连接/换槽 X:编辑 Y:连目标槽 L/R:排序 SEL:删除");
 }
 
 void ui_render_main(const UiMainState *st) {
@@ -410,23 +486,24 @@ void ui_render_main_sync(const UiMainState *st) {
     }
 }
 
-UiTouchAction ui_hit_test_main(int tx, int ty, int total_profiles, int selected, int *out_row_idx) {
+UiTouchAction ui_hit_test_main(int tx, int ty, int total_rows, int selected_row, int *out_row_idx) {
     if (out_row_idx) *out_row_idx = -1;
 
-    /* Profile list rows (y=13 .. 13 + 7*23) */
-    if (total_profiles > 0 && tx >= 12 && tx <= 304 && ty >= 13 && ty < 13 + MAIN_LIST_ROWS * 23) {
-        int start = calc_scroll_start(selected, total_profiles, MAIN_LIST_ROWS);
+    /* Unified list rows (y=13 .. 13 + 7*23) */
+    if (total_rows > 0 && tx >= 12 && tx <= 304 && ty >= 13 && ty < 13 + MAIN_LIST_ROWS * 23) {
+        int start = calc_scroll_start(selected_row, total_rows, MAIN_LIST_ROWS);
         int idx = start + (ty - 13) / 23;
-        if (idx >= 0 && idx < total_profiles) {
+        if (idx >= 0 && idx < total_rows) {
             if (out_row_idx) *out_row_idx = idx;
             return UI_ACT_ROW;
         }
     }
 
-    /* Two dedicated touch buttons (y=186..214) */
+    /* Three dedicated touch buttons (y=186..214) */
     if (ty >= 186 && ty <= 214) {
-        if (tx >= 8 && tx <= 158)   return UI_ACT_NEW;
-        if (tx >= 164 && tx <= 312) return UI_ACT_HUB;
+        if (tx >= 8   && tx <= 106) return UI_ACT_NEW;
+        if (tx >= 111 && tx <= 209) return UI_ACT_DNS;
+        if (tx >= 214 && tx <= 312) return UI_ACT_BACKUP;
     }
 
     return UI_ACT_NONE;
@@ -588,79 +665,43 @@ bool ui_prompt_new_dns_preset(const UiMainState *st, DnsPreset *out_preset) {
 }
 
 /* ============================================================================
- * 2-Tab Slot & Quick DNS Hub (Quick DNS Switcher + Direct Built-in Slot Tools)
+ * Dedicated Quick DNS Switcher Screen (opened from [修改 DNS] button)
  * ============================================================================ */
-#define HUB_DNS_VISIBLE 5
-#define HUB_SLOT_OPS    6
+#define DNS_SCREEN_VISIBLE 6
 
-static void draw_hub_screens(const UiMainState *st,
-                             int tab,
+static void draw_dns_screens(const UiMainState *st,
                              int dns_scope,
                              int dns_cursor,
-                             const DnsPresetList *dns_presets,
-                             int slot_cursor,
-                             int target_slot) {
-    draw_top_header_and_slots(st, (tab == 0) ? dns_scope : target_slot);
+                             const DnsPresetList *dns_presets) {
+    draw_top_header_and_slots(st, dns_scope);
 
     fb_draw_card(GFX_TOP, 10, 112, 380, 122, COL_CARD_BG, COL_CARD_BD);
-    if (tab == 0) {
-        font12_draw_line(GFX_TOP, 18, 120, 364, COL_TEXT_INFO,
-                         "快捷 DNS 切换 (就地修改 NAND DNS，保留 SSID / 密码 / IP / 代理)");
-        if (dns_presets && dns_presets->count > 0 && dns_cursor >= 0 && dns_cursor < (int)dns_presets->count) {
-            const DnsPreset *dp = &dns_presets->items[dns_cursor];
-            char l1[96], l2[96];
-            snprintf(l1, sizeof(l1), "选中预设: %s", dp->name);
-            font12_draw_line(GFX_TOP, 18, 140, 364, COL_TEXT_MAIN, l1);
-            if (dp->auto_dns) {
-                snprintf(l2, sizeof(l2), "DNS 详情: 自动获取 (清空手动 DNS)");
-            } else {
-                char b1[16], b2[16];
-                profiles_format_ipv4(dp->dns1, b1);
-                profiles_format_ipv4(dp->dns2, b2);
-                snprintf(l2, sizeof(l2), "首选 DNS: %s     备用 DNS: %s", b1, b2);
-            }
-            font12_draw_line(GFX_TOP, 18, 158, 364, COL_TEXT_OK, l2);
+    font12_draw_line(GFX_TOP, 18, 120, 364, COL_TEXT_INFO,
+                     "修改 DNS (就地修改 NAND 与系统缓存，保留 SSID / 密码 / IP / 代理)");
 
-            char scope_txt[80];
-            if (dns_scope == 3) {
-                snprintf(scope_txt, sizeof(scope_txt), "作用范围: 全部已配置槽位 (槽位 1 + 2 + 3)");
-            } else {
-                snprintf(scope_txt, sizeof(scope_txt), "作用范围: 仅修改 槽位 %d (0x%08lX)",
-                         dns_scope + 1, (unsigned long)wifi_slot_blk_id(dns_scope));
-            }
-            font12_draw_line(GFX_TOP, 18, 178, 364, COL_TEXT_WARN, scope_txt);
-        }
-    } else {
-        char h[80];
-        snprintf(h, sizeof(h), "槽位 %d 管理 (Block 0x%08lX)",
-                 target_slot + 1, (unsigned long)wifi_slot_blk_id(target_slot));
-        font12_draw_line(GFX_TOP, 18, 120, 364, COL_TEXT_INFO, h);
-
-        const WifiSlotSummary *s = (st && st->slots) ? &st->slots[target_slot] : NULL;
-        if (s && s->occupied) {
-            const WifiProfile *p = &s->profile;
-            char l1[112], l2[112], l3[128];
-            snprintf(l1, sizeof(l1), "SSID: %s (%uB)   加密: %s",
-                     (const char *)p->ssid, (unsigned)p->ssid_len, wifi_security_short_name(p->security));
-            font12_draw_line(GFX_TOP, 18, 140, 364, COL_TEXT_MAIN, l1);
-
-            snprintf(l2, sizeof(l2), "密码: %s",
-                     p->security == WIFI_SEC_OPEN ? "<无密码>" : (p->password[0] ? p->password : "<空>"));
-            font12_draw_line(GFX_TOP, 18, 158, 364, COL_TEXT_WARN, l2);
-
-            char d1[16];
-            profiles_format_ipv4(p->dns1, d1);
-            snprintf(l3, sizeof(l3), "IP:%s  DNS:%s  代理:%s  MTU:%u  备份:%s",
-                     p->dhcp ? "DHCP" : "静态",
-                     p->auto_dns ? "自动" : d1,
-                     p->proxy_enable ? "开" : "关",
-                     (unsigned)p->mtu,
-                     s->backup_exists ? "有" : "无");
-            font12_draw_line(GFX_TOP, 18, 176, 364, COL_TEXT_SUB, l3);
+    if (dns_presets && dns_presets->count > 0 && dns_cursor >= 0 && dns_cursor < (int)dns_presets->count) {
+        const DnsPreset *dp = &dns_presets->items[dns_cursor];
+        char l1[96], l2[96];
+        snprintf(l1, sizeof(l1), "选中预设: %s", dp->name);
+        font12_draw_line(GFX_TOP, 18, 140, 364, COL_TEXT_MAIN, l1);
+        if (dp->auto_dns) {
+            snprintf(l2, sizeof(l2), "DNS 详情: 自动获取 (清空手动 DNS)");
         } else {
-            font12_draw_line(GFX_TOP, 18, 148, 364, COL_TEXT_MUTED,
-                             "当前槽位为空。可直接选第 1 项新建写入该槽位，或从备份恢复。");
+            char b1[16], b2[16];
+            profiles_format_ipv4(dp->dns1, b1);
+            profiles_format_ipv4(dp->dns2, b2);
+            snprintf(l2, sizeof(l2), "首选 DNS: %s     备用 DNS: %s", b1, b2);
         }
+        font12_draw_line(GFX_TOP, 18, 158, 364, COL_TEXT_OK, l2);
+
+        char scope_txt[80];
+        if (dns_scope == 3) {
+            snprintf(scope_txt, sizeof(scope_txt), "作用范围: 全部已配置槽位 (槽位 1 + 2 + 3)");
+        } else {
+            snprintf(scope_txt, sizeof(scope_txt), "作用范围: 仅修改 槽位 %d (0x%08lX)",
+                     dns_scope + 1, (unsigned long)wifi_slot_blk_id(dns_scope));
+        }
+        font12_draw_line(GFX_TOP, 18, 178, 364, COL_TEXT_WARN, scope_txt);
     }
 
     if (s_log_count > 0) {
@@ -670,124 +711,72 @@ static void draw_hub_screens(const UiMainState *st,
         font12_draw_line(GFX_TOP, 28, 211, 354, lc, last->text);
     }
 
-    /* Bottom screen: 2 tabs + content */
+    /* Bottom screen */
     fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
 
-    fb_draw_card(GFX_BOTTOM, 8, 6, 148, 24,
-                 tab == 0 ? COL_BLUE_BG : COL_BTN_BG,
-                 tab == 0 ? COL_BLUE_BD : COL_BTN_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 6, 148, 24, RGB8(255, 255, 255), "快捷 DNS 切换 (L)");
-
-    fb_draw_card(GFX_BOTTOM, 164, 6, 148, 24,
-                 tab == 1 ? COL_PURPLE_BG : COL_BTN_BG,
-                 tab == 1 ? COL_PURPLE_BD : COL_BTN_BD);
-    font12_draw_centered(GFX_BOTTOM, 164, 6, 148, 24, RGB8(255, 255, 255), "自带槽位管理 (R)");
-
-    if (tab == 0) {
-        fb_draw_card(GFX_BOTTOM, 8, 34, 304, 22, RGB8(28, 40, 62), COL_BLUE_BD);
-        char scope_lbl[64];
-        if (dns_scope == 3) {
-            snprintf(scope_lbl, sizeof(scope_lbl), "目标: < 全部已配置槽位 (1+2+3) >");
-        } else {
-            snprintf(scope_lbl, sizeof(scope_lbl), "目标: < 仅 槽位 %d >  (左/右切换)", dns_scope + 1);
-        }
-        font12_draw_centered(GFX_BOTTOM, 8, 34, 304, 22, COL_TEXT_WARN, scope_lbl);
-
-        fb_draw_card(GFX_BOTTOM, 8, 60, 304, 118, COL_CARD_BG, COL_CARD_BD);
-        int total = dns_presets ? (int)dns_presets->count : 0;
-        int start = calc_scroll_start(dns_cursor, total, HUB_DNS_VISIBLE);
-        for (int r = 0; r < HUB_DNS_VISIBLE; r++) {
-            int idx = start + r;
-            if (idx >= total) break;
-            int y = 65 + r * 22;
-            bool sel = (idx == dns_cursor);
-            const DnsPreset *dp = &dns_presets->items[idx];
-
-            if (sel) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, 296, 20, COL_BLUE_BG);
-                fb_fill_rect(GFX_BOTTOM, 12, y, 3, 20, COL_BLUE_BD);
-            } else if (r & 1) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, 296, 20, COL_CARD_ALT);
-            }
-
-            font12_draw_line(GFX_BOTTOM, 18, y + 4, 152,
-                             sel ? RGB8(255, 255, 255) : COL_TEXT_MAIN, dp->name);
-
-            char ipinfo[36];
-            if (dp->auto_dns) {
-                snprintf(ipinfo, sizeof(ipinfo), "Auto");
-            } else {
-                char d1[16];
-                profiles_format_ipv4(dp->dns1, d1);
-                snprintf(ipinfo, sizeof(ipinfo), "%s", d1);
-            }
-            int iw = font12_measure_text(ipinfo);
-            font12_draw_line(GFX_BOTTOM, 302 - iw, y + 4, iw + 2,
-                             sel ? RGB8(255, 255, 255) : COL_TEXT_OK, ipinfo);
-        }
-
-        fb_draw_card(GFX_BOTTOM, 8, 184, 148, 28, COL_BLUE_BG, COL_BLUE_BD);
-        font12_draw_centered(GFX_BOTTOM, 8, 184, 148, 28, RGB8(255, 255, 255), "+ 新增自定义 DNS");
-
-        fb_draw_card(GFX_BOTTOM, 164, 184, 148, 28, COL_BTN_BG, COL_BTN_BD);
-        font12_draw_centered(GFX_BOTTOM, 164, 184, 148, 28, COL_TEXT_MAIN, "返回主界面");
-
-        font12_draw_centered(GFX_BOTTOM, 4, 220, 312, 16, COL_TEXT_MUTED,
-                             "A:应用DNS  左/右:切范围  SEL:删除  B/Y:返回");
+    fb_draw_card(GFX_BOTTOM, 8, 8, 304, 24, RGB8(24, 52, 62), COL_TEAL_BD);
+    char scope_lbl[64];
+    if (dns_scope == 3) {
+        snprintf(scope_lbl, sizeof(scope_lbl), "目标: < 全部已配置槽位 (1+2+3) >");
     } else {
-        fb_draw_card(GFX_BOTTOM, 8, 34, 304, 22, RGB8(38, 28, 62), COL_PURPLE_BD);
-        char slbl[64];
-        snprintf(slbl, sizeof(slbl), "当前管理: < 槽位 %d >  (左/右切换)", target_slot + 1);
-        font12_draw_centered(GFX_BOTTOM, 8, 34, 304, 22, RGB8(255, 255, 255), slbl);
+        snprintf(scope_lbl, sizeof(scope_lbl), "目标: < 仅 槽位 %d >  (左/右或点击切换)", dns_scope + 1);
+    }
+    font12_draw_centered(GFX_BOTTOM, 8, 8, 304, 24, RGB8(255, 255, 255), scope_lbl);
 
-        static const char *const k_ops[HUB_SLOT_OPS] = {
-            "1. 直接编辑当前槽位并写回 NAND",
-            "2. 仅测试连接当前槽位 (不覆写)",
-            "3. 从当前槽位导入到 SD 配置库",
-            "4. 备份当前槽位 (slotN_backup.bin)",
-            "5. 从 SD 备份恢复当前槽位到 NAND",
-            "6. 清空当前 NAND 槽位 (保留备份)"
-        };
+    fb_draw_card(GFX_BOTTOM, 8, 36, 304, 142, COL_CARD_BG, COL_CARD_BD);
+    int total = dns_presets ? (int)dns_presets->count : 0;
+    int start = calc_scroll_start(dns_cursor, total, DNS_SCREEN_VISIBLE);
+    for (int r = 0; r < DNS_SCREEN_VISIBLE; r++) {
+        int idx = start + r;
+        if (idx >= total) break;
+        int y = 41 + r * 22;
+        bool sel = (idx == dns_cursor);
+        const DnsPreset *dp = &dns_presets->items[idx];
 
-        fb_draw_card(GFX_BOTTOM, 8, 60, 304, 126, COL_CARD_BG, COL_CARD_BD);
-        for (int i = 0; i < HUB_SLOT_OPS; i++) {
-            int y = 64 + i * 20;
-            bool sel = (i == slot_cursor);
-            if (sel) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, 296, 19, (i == 5) ? COL_RED_BG : COL_BLUE_BG);
-                fb_fill_rect(GFX_BOTTOM, 12, y, 3, 19, (i == 5) ? COL_RED_BD : COL_BLUE_BD);
-            } else if (i & 1) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, 296, 19, COL_CARD_ALT);
-            }
-            font12_draw_line(GFX_BOTTOM, 18, y + 4, 286,
-                             sel ? RGB8(255, 255, 255) : (i == 5 ? COL_TEXT_WARN : COL_TEXT_MAIN),
-                             k_ops[i]);
+        if (sel) {
+            fb_fill_rect(GFX_BOTTOM, 12, y, 296, 20, COL_BLUE_BG);
+            fb_fill_rect(GFX_BOTTOM, 12, y, 3, 20, COL_BLUE_BD);
+        } else if (r & 1) {
+            fb_fill_rect(GFX_BOTTOM, 12, y, 296, 20, COL_CARD_ALT);
         }
 
-        fb_draw_card(GFX_BOTTOM, 8, 190, 304, 24, COL_BTN_BG, COL_BTN_BD);
-        font12_draw_centered(GFX_BOTTOM, 8, 190, 304, 24, COL_TEXT_MAIN, "返回主界面");
+        font12_draw_line(GFX_BOTTOM, 18, y + 4, 158,
+                         sel ? RGB8(255, 255, 255) : COL_TEXT_MAIN, dp->name);
 
-        font12_draw_centered(GFX_BOTTOM, 4, 220, 312, 16, COL_TEXT_MUTED,
-                             "A:执行  L/R:切页签  左/右:切槽位  B/Y:返回");
+        char ipinfo[36];
+        if (dp->auto_dns) {
+            snprintf(ipinfo, sizeof(ipinfo), "Auto");
+        } else {
+            char d1[16];
+            profiles_format_ipv4(dp->dns1, d1);
+            snprintf(ipinfo, sizeof(ipinfo), "%s", d1);
+        }
+        int iw = font12_measure_text(ipinfo);
+        font12_draw_line(GFX_BOTTOM, 302 - iw, y + 4, iw + 2,
+                         sel ? RGB8(255, 255, 255) : COL_TEXT_OK, ipinfo);
     }
+
+    fb_draw_card(GFX_BOTTOM, 8, 184, 148, 28, COL_BLUE_BG, COL_BLUE_BD);
+    font12_draw_centered(GFX_BOTTOM, 8, 184, 148, 28, RGB8(255, 255, 255), "+ 新增自定义 DNS");
+
+    fb_draw_card(GFX_BOTTOM, 164, 184, 148, 28, COL_BTN_BG, COL_BTN_BD);
+    font12_draw_centered(GFX_BOTTOM, 164, 184, 148, 28, COL_TEXT_MAIN, "返回主界面 (B)");
+
+    font12_draw_centered(GFX_BOTTOM, 4, 220, 312, 16, COL_TEXT_MUTED,
+                         "A:应用DNS  左/右:切范围  SEL:删除  B:返回");
 
     gfxFlushBuffers();
     gfxSwapBuffers();
 }
 
-void ui_run_slot_dns_hub(UiMainState *st,
-                         DnsPresetList *dns_presets,
-                         int *in_out_target_slot,
-                         UiHubDispatchFn dispatch,
-                         void *user_ctx) {
-    int tab         = 0;
-    int target_slot = (in_out_target_slot && *in_out_target_slot >= 0 && *in_out_target_slot < WIFI_SLOT_COUNT)
-                          ? *in_out_target_slot
-                          : WIFI_DEFAULT_SLOT_IDX;
-    int dns_scope   = target_slot;
-    int dns_cursor  = 0;
-    int slot_cursor = 0;
-    int dirty       = 2;
+void ui_run_dns_screen(UiMainState *st,
+                       DnsPresetList *dns_presets,
+                       int initial_slot,
+                       UiDnsDispatchFn dispatch,
+                       void *user_ctx) {
+    int dns_scope  = (initial_slot >= 0 && initial_slot < WIFI_SLOT_COUNT) ? initial_slot : WIFI_DEFAULT_SLOT_IDX;
+    int dns_cursor = 0;
+    int dirty      = 2;
 
     gfxSetDoubleBuffering(GFX_TOP, true);
     gfxSetDoubleBuffering(GFX_BOTTOM, true);
@@ -796,11 +785,10 @@ void ui_run_slot_dns_hub(UiMainState *st,
         if (dns_presets && dns_cursor >= (int)dns_presets->count && dns_presets->count > 0) {
             dns_cursor = (int)dns_presets->count - 1;
         }
-        if (st) st->target_slot = target_slot;
 
         if (dirty > 0) {
             dirty--;
-            draw_hub_screens(st, tab, dns_scope, dns_cursor, dns_presets, slot_cursor, target_slot);
+            draw_dns_screens(st, dns_scope, dns_cursor, dns_presets);
         }
 
         hidScanInput();
@@ -809,101 +797,50 @@ void ui_run_slot_dns_hub(UiMainState *st,
         if (kDown & KEY_TOUCH) {
             touchPosition tp;
             hidTouchRead(&tp);
-            if (tp.py >= 6 && tp.py <= 30) {
-                if (tp.px >= 8 && tp.px <= 156) { tab = 0; dirty = 2; }
-                else if (tp.px >= 164 && tp.px <= 312) { tab = 1; dirty = 2; }
-            } else if (tp.py >= 34 && tp.py <= 56) {
+            if (tp.py >= 8 && tp.py <= 32) {
                 kDown |= KEY_RIGHT;
-            } else if (tab == 0) {
-                if (tp.py >= 65 && tp.py < 65 + HUB_DNS_VISIBLE * 22 && dns_presets && dns_presets->count > 0) {
-                    int start = calc_scroll_start(dns_cursor, (int)dns_presets->count, HUB_DNS_VISIBLE);
-                    int tapped = start + (tp.py - 65) / 22;
-                    if (tapped >= 0 && tapped < (int)dns_presets->count) {
-                        dns_cursor = tapped;
-                        dirty = 2;
-                    }
-                } else if (tp.py >= 184 && tp.py <= 212) {
-                    if (tp.px >= 8 && tp.px <= 156)        kDown |= KEY_X;
-                    else if (tp.px >= 164 && tp.px <= 312) kDown |= KEY_B;
+            } else if (tp.py >= 41 && tp.py < 41 + DNS_SCREEN_VISIBLE * 22 &&
+                       dns_presets && dns_presets->count > 0) {
+                int start = calc_scroll_start(dns_cursor, (int)dns_presets->count, DNS_SCREEN_VISIBLE);
+                int tapped = start + (tp.py - 41) / 22;
+                if (tapped >= 0 && tapped < (int)dns_presets->count) {
+                    if (tapped == dns_cursor) kDown |= KEY_A;
+                    else { dns_cursor = tapped; dirty = 2; }
                 }
-            } else {
-                if (tp.py >= 64 && tp.py < 64 + HUB_SLOT_OPS * 20) {
-                    int tapped = (tp.py - 64) / 20;
-                    if (tapped >= 0 && tapped < HUB_SLOT_OPS) {
-                        if (tapped == slot_cursor) kDown |= KEY_A;
-                        else { slot_cursor = tapped; dirty = 2; }
-                    }
-                } else if (tp.py >= 190 && tp.py <= 214) {
-                    kDown |= KEY_B;
-                }
+            } else if (tp.py >= 184 && tp.py <= 212) {
+                if (tp.px >= 8 && tp.px <= 156)        kDown |= KEY_X;
+                else if (tp.px >= 164 && tp.px <= 312) kDown |= KEY_B;
             }
         }
 
-        if (kDown & (KEY_B | KEY_Y)) {
-            break;
-        }
-        if (kDown & (KEY_L | KEY_R)) {
-            tab = 1 - tab;
+        if (kDown & KEY_B) break;
+
+        if (kDown & KEY_LEFT) {
+            dns_scope = (dns_scope + 3) % 4;
             dirty = 2;
-        }
-
-        if (tab == 0) {
-            if (kDown & KEY_LEFT) {
-                dns_scope = (dns_scope + 3) % 4;
-                dirty = 2;
-            } else if (kDown & KEY_RIGHT) {
-                dns_scope = (dns_scope + 1) % 4;
-                dirty = 2;
-            } else if (dns_presets && dns_presets->count > 0) {
-                if (kDown & KEY_UP) {
-                    dns_cursor = (dns_cursor + (int)dns_presets->count - 1) % (int)dns_presets->count;
-                    dirty = 2;
-                } else if (kDown & KEY_DOWN) {
-                    dns_cursor = (dns_cursor + 1) % (int)dns_presets->count;
-                    dirty = 2;
-                }
-            }
-
-            if (dispatch) {
-                if ((kDown & KEY_A) && dns_presets && dns_presets->count > 0) {
-                    if (dispatch(UI_HUB_APPLY_DNS, dns_scope, dns_cursor, user_ctx)) break;
-                    dirty = 2;
-                } else if (kDown & KEY_X) {
-                    if (dispatch(UI_HUB_ADD_DNS, dns_scope, dns_cursor, user_ctx)) break;
-                    if (dns_presets && dns_presets->count > 0) dns_cursor = (int)dns_presets->count - 1;
-                    dirty = 2;
-                } else if ((kDown & KEY_SELECT) && dns_presets && dns_presets->count > 0) {
-                    if (dispatch(UI_HUB_DEL_DNS, dns_scope, dns_cursor, user_ctx)) break;
-                    dirty = 2;
-                }
-            }
-        } else {
-            if (kDown & KEY_LEFT) {
-                target_slot = (target_slot + WIFI_SLOT_COUNT - 1) % WIFI_SLOT_COUNT;
-                if (in_out_target_slot) *in_out_target_slot = target_slot;
-                dirty = 2;
-            } else if (kDown & KEY_RIGHT) {
-                target_slot = (target_slot + 1) % WIFI_SLOT_COUNT;
-                if (in_out_target_slot) *in_out_target_slot = target_slot;
-                dirty = 2;
-            } else if (kDown & KEY_UP) {
-                slot_cursor = (slot_cursor + HUB_SLOT_OPS - 1) % HUB_SLOT_OPS;
+        } else if (kDown & KEY_RIGHT) {
+            dns_scope = (dns_scope + 1) % 4;
+            dirty = 2;
+        } else if (dns_presets && dns_presets->count > 0) {
+            if (kDown & KEY_UP) {
+                dns_cursor = (dns_cursor + (int)dns_presets->count - 1) % (int)dns_presets->count;
                 dirty = 2;
             } else if (kDown & KEY_DOWN) {
-                slot_cursor = (slot_cursor + 1) % HUB_SLOT_OPS;
+                dns_cursor = (dns_cursor + 1) % (int)dns_presets->count;
                 dirty = 2;
-            } else if ((kDown & KEY_A) && dispatch) {
-                static const UiHubOp k_map[HUB_SLOT_OPS] = {
-                    UI_HUB_EDIT_SLOT,
-                    UI_HUB_CONNECT_SLOT,
-                    UI_HUB_IMPORT_SLOT,
-                    UI_HUB_BACKUP_SLOT,
-                    UI_HUB_RESTORE_SLOT,
-                    UI_HUB_CLEAR_SLOT
-                };
-                if (dispatch(k_map[slot_cursor], target_slot, 0, user_ctx)) break;
-                gfxSetDoubleBuffering(GFX_TOP, true);
-                gfxSetDoubleBuffering(GFX_BOTTOM, true);
+            }
+        }
+
+        if (dispatch) {
+            if ((kDown & KEY_A) && dns_presets && dns_presets->count > 0) {
+                dispatch(UI_DNS_APPLY, dns_scope, dns_cursor, user_ctx);
+                dirty = 2;
+            } else if (kDown & KEY_X) {
+                dispatch(UI_DNS_ADD, dns_scope, dns_cursor, user_ctx);
+                if (dns_presets && dns_presets->count > 0) dns_cursor = (int)dns_presets->count - 1;
+                dirty = 2;
+            } else if ((kDown & KEY_SELECT) && dns_presets && dns_presets->count > 0) {
+                dispatch(UI_DNS_DEL, dns_scope, dns_cursor, user_ctx);
                 dirty = 2;
             }
         }
@@ -913,14 +850,153 @@ void ui_run_slot_dns_hub(UiMainState *st,
 }
 
 /* ============================================================================
+ * Dedicated Backup / Restore Modal (opened from [备份 / 恢复] button)
+ * ============================================================================ */
+static void draw_backup_modal(const UiMainState *st, int slot_idx, int cursor) {
+    draw_top_header_and_slots(st, slot_idx);
+
+    fb_draw_card(GFX_TOP, 10, 112, 380, 122, COL_CARD_BG, COL_CARD_BD);
+    char h[80];
+    snprintf(h, sizeof(h), "槽位 %d 原始数据备份与恢复 (Block 0x%08lX)",
+             slot_idx + 1, (unsigned long)wifi_slot_blk_id(slot_idx));
+    font12_draw_line(GFX_TOP, 18, 120, 364, COL_TEXT_INFO, h);
+
+    const WifiSlotSummary *s = (st && st->slots) ? &st->slots[slot_idx] : NULL;
+    char l1[96], l2[96];
+    if (s && s->occupied) {
+        snprintf(l1, sizeof(l1), "当前 NAND 内容: %s (%s)",
+                 (const char *)s->profile.ssid, wifi_security_short_name(s->profile.security));
+    } else {
+        snprintf(l1, sizeof(l1), "当前 NAND 内容: <空槽位>");
+    }
+    font12_draw_line(GFX_TOP, 18, 142, 364, COL_TEXT_MAIN, l1);
+
+    snprintf(l2, sizeof(l2), "SD 备份文件: slot%d_backup.bin (%s)",
+             slot_idx + 1, (s && s->backup_exists) ? "已就绪 · 3072B" : "尚未备份");
+    font12_draw_line(GFX_TOP, 18, 162, 364,
+                     (s && s->backup_exists) ? COL_TEXT_OK : COL_TEXT_WARN, l2);
+
+    font12_draw_line(GFX_TOP, 18, 184, 364, COL_TEXT_MUTED,
+                     "恢复备份会完整还原原始 3072 字节并立即同步系统缓存。");
+
+    if (s_log_count > 0) {
+        const UiLogEntry *last = &s_logs[s_log_count - 1];
+        u32 lc = log_level_color(last->level);
+        fb_fill_rect(GFX_TOP, 18, 215, 5, 5, lc);
+        font12_draw_line(GFX_TOP, 28, 211, 354, lc, last->text);
+    }
+
+    /* Bottom screen modal */
+    fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
+    fb_draw_card(GFX_BOTTOM, 12, 12, 296, 206, COL_CARD_BG, COL_PURPLE_BD);
+    fb_fill_rect(GFX_BOTTOM, 13, 13, 294, 24, COL_PURPLE_BG);
+    font12_draw_centered(GFX_BOTTOM, 13, 13, 294, 24, RGB8(255, 255, 255), "槽位备份 / 恢复");
+
+    fb_draw_card(GFX_BOTTOM, 24, 46, 272, 24, RGB8(38, 28, 62), COL_PURPLE_BD);
+    char slbl[64];
+    snprintf(slbl, sizeof(slbl), "< 当前槽位: 槽位 %d >  (左/右或点击切换)", slot_idx + 1);
+    font12_draw_centered(GFX_BOTTOM, 24, 46, 272, 24, RGB8(255, 255, 255), slbl);
+
+    bool has_bkp = (s && s->backup_exists);
+
+    char b1[48], b2[48];
+    snprintf(b1, sizeof(b1), "备份槽位 %d 到 SD 卡", slot_idx + 1);
+    snprintf(b2, sizeof(b2), has_bkp ? "从 SD 备份恢复槽位 %d" : "恢复槽位 %d (无备份文件)", slot_idx + 1);
+
+    fb_draw_card(GFX_BOTTOM, 24, 84, 272, 34,
+                 cursor == 0 ? COL_BLUE_BG : COL_BTN_BG,
+                 cursor == 0 ? COL_BLUE_BD : COL_BTN_BD);
+    font12_draw_centered(GFX_BOTTOM, 24, 84, 272, 34, RGB8(255, 255, 255), b1);
+
+    fb_draw_card(GFX_BOTTOM, 24, 126, 272, 34,
+                 cursor == 1 ? (has_bkp ? COL_AMBER_BG : COL_BTN_BG) : COL_BTN_BG,
+                 cursor == 1 ? (has_bkp ? COL_AMBER_BD : COL_BTN_BD) : COL_BTN_BD);
+    font12_draw_centered(GFX_BOTTOM, 24, 126, 272, 34,
+                         has_bkp ? RGB8(255, 255, 255) : COL_TEXT_MUTED, b2);
+
+    fb_draw_card(GFX_BOTTOM, 24, 170, 272, 34,
+                 cursor == 2 ? COL_BLUE_BG : COL_BTN_BG,
+                 cursor == 2 ? COL_BLUE_BD : COL_BTN_BD);
+    font12_draw_centered(GFX_BOTTOM, 24, 170, 272, 34, COL_TEXT_MAIN, "返回主界面 (B)");
+
+    font12_draw_centered(GFX_BOTTOM, 4, 222, 312, 16, COL_TEXT_MUTED,
+                         "左/右:切槽位  上/下:选择  A:执行  B:返回");
+
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+}
+
+void ui_run_backup_modal(UiMainState *st,
+                         int *in_out_target_slot,
+                         UiBackupDispatchFn dispatch,
+                         void *user_ctx) {
+    int slot = (in_out_target_slot && *in_out_target_slot >= 0 && *in_out_target_slot < WIFI_SLOT_COUNT)
+                   ? *in_out_target_slot
+                   : WIFI_DEFAULT_SLOT_IDX;
+    int cursor = 0;
+    int dirty  = 2;
+
+    gfxSetDoubleBuffering(GFX_TOP, true);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+
+    while (aptMainLoop()) {
+        if (st) st->target_slot = slot;
+        if (dirty > 0) {
+            dirty--;
+            draw_backup_modal(st, slot, cursor);
+        }
+
+        hidScanInput();
+        u32 kDown = hidKeysDown();
+
+        if (kDown & KEY_TOUCH) {
+            touchPosition tp;
+            hidTouchRead(&tp);
+            if (tp.px >= 24 && tp.px <= 296) {
+                if (tp.py >= 46 && tp.py <= 70)        kDown |= KEY_RIGHT;
+                else if (tp.py >= 84 && tp.py <= 118)  { cursor = 0; kDown |= KEY_A; }
+                else if (tp.py >= 126 && tp.py <= 160) { cursor = 1; kDown |= KEY_A; }
+                else if (tp.py >= 170 && tp.py <= 204) { kDown |= KEY_B; }
+            }
+        }
+
+        if (kDown & KEY_B) break;
+
+        if (kDown & KEY_LEFT) {
+            slot = (slot + WIFI_SLOT_COUNT - 1) % WIFI_SLOT_COUNT;
+            if (in_out_target_slot) *in_out_target_slot = slot;
+            dirty = 2;
+        } else if (kDown & KEY_RIGHT) {
+            slot = (slot + 1) % WIFI_SLOT_COUNT;
+            if (in_out_target_slot) *in_out_target_slot = slot;
+            dirty = 2;
+        } else if (kDown & KEY_UP) {
+            cursor = (cursor + 2) % 3;
+            dirty = 2;
+        } else if (kDown & KEY_DOWN) {
+            cursor = (cursor + 1) % 3;
+            dirty = 2;
+        } else if (kDown & KEY_A) {
+            if (cursor == 2) break;
+            if (dispatch) {
+                dispatch((cursor == 0) ? UI_BKP_BACKUP : UI_BKP_RESTORE, slot, user_ctx);
+            }
+            dirty = 2;
+        }
+
+        gspWaitForVBlank();
+    }
+}
+
+/* ============================================================================
  * 3-Tab Detailed Profile Editor (Basic / IP&DNS / Proxy&MTU)
- * Plaintext password always visible; START or touch [保存配置] saves; B cancels.
+ * No remark field (SSID is the sole name); password always shown in plaintext.
  * ============================================================================ */
 #define ED_TAB_BASIC 0
 #define ED_TAB_NET   1
 #define ED_TAB_PROXY 2
 
-#define ED_BASIC_CNT 4
+#define ED_BASIC_CNT 3
 #define ED_NET_CNT   8
 #define ED_PROXY_CNT 7
 #define ED_VIS_ROWS  6
@@ -947,34 +1023,34 @@ static void draw_editor_screens(const WifiProfile *p,
     fb_fill_rect(GFX_TOP, 0, 0, 400, 24, COL_HEADER_BG);
     const char *hdr_title = (custom_title && custom_title[0])
                                 ? custom_title
-                                : (is_edit ? "详细编辑 Wi-Fi 配置" : "新建 Wi-Fi 配置");
+                                : (is_edit ? "编辑 Wi-Fi 配置" : "新建 Wi-Fi 配置");
     font12_draw_line(GFX_TOP, 10, 6, 286, RGB8(255, 255, 255), hdr_title);
     fb_draw_topbar_status(s_mcu_ready);
 
     fb_draw_card(GFX_TOP, 10, 30, 380, 134, COL_CARD_BG, COL_CARD_BD);
 
     char line[144];
-    snprintf(line, sizeof(line), "备注: %s", p->name[0] ? p->name : "<未填写>");
-    font12_draw_line(GFX_TOP, 18, 36, 250, COL_TEXT_MAIN, line);
+    snprintf(line, sizeof(line), "SSID: %s  (%u/32B)",
+             p->ssid_len > 0 ? (const char *)p->ssid : "<必填 UTF-8>", (unsigned)p->ssid_len);
+    font12_draw_line(GFX_TOP, 18, 37, 254, p->ssid_len > 0 ? COL_TEXT_MAIN : COL_TEXT_WARN, line);
 
     char meta[48];
     snprintf(meta, sizeof(meta), "服务:%s  目标:槽%d", cfg_svc ? cfg_svc : "-", target_slot + 1);
-    font12_draw_line(GFX_TOP, 272, 36, 112, COL_TEXT_MUTED, meta);
+    font12_draw_line(GFX_TOP, 274, 37, 110, COL_TEXT_MUTED, meta);
 
-    snprintf(line, sizeof(line), "SSID: %s  (%u/32 字节)",
-             p->ssid_len > 0 ? (const char *)p->ssid : "<必填>", (unsigned)p->ssid_len);
-    font12_draw_line(GFX_TOP, 18, 53, 364, p->ssid_len > 0 ? COL_TEXT_OK : COL_TEXT_WARN, line);
+    snprintf(line, sizeof(line), "加密: %s    密码: %s",
+             wifi_security_short_name(p->security),
+             p->security == WIFI_SEC_OPEN ? "<开放无密码>" : (p->password[0] ? p->password : "<空>"));
+    font12_draw_line(GFX_TOP, 18, 56, 364, COL_TEXT_WARN, line);
 
     if (p->ssid_len > 0 && profiles_has_non_ascii(p->ssid, p->ssid_len)) {
         char hex[96];
         format_hex_preview(p->ssid, p->ssid_len, hex, sizeof(hex));
-        snprintf(line, sizeof(line), "UTF-8 字节: %s", hex);
-        font12_draw_line(GFX_TOP, 18, 70, 364, RGB8(103, 232, 249), line);
+        snprintf(line, sizeof(line), "UTF-8 原始字节: %s", hex);
+        font12_draw_line(GFX_TOP, 18, 74, 364, RGB8(103, 232, 249), line);
     } else {
-        snprintf(line, sizeof(line), "加密: %s   密码: %s",
-                 wifi_security_to_string(p->security),
-                 p->security == WIFI_SEC_OPEN ? "<无>" : (p->password[0] ? p->password : "<空>"));
-        font12_draw_line(GFX_TOP, 18, 70, 364, COL_TEXT_WARN, line);
+        font12_draw_line(GFX_TOP, 18, 74, 364, COL_TEXT_MUTED,
+                         "编码: 纯 ASCII (支持中文 UTF-8 SSID，最长 32 字节)");
     }
 
     char ip_s[16], sub_s[16], gw_s[16], d1_s[16], d2_s[16];
@@ -992,20 +1068,15 @@ static void draw_editor_screens(const WifiProfile *p,
     } else {
         snprintf(line, sizeof(line), "IP: %s  掩码: %s  网关: %s", ip_s, sub_s, gw_s);
     }
-    font12_draw_line(GFX_TOP, 18, 88, 364, COL_TEXT_INFO, line);
+    font12_draw_line(GFX_TOP, 18, 92, 364, COL_TEXT_INFO, line);
 
     if (!p->dhcp) {
-        snprintf(line, sizeof(line), "DNS: %s%s%s   密码: %s",
+        snprintf(line, sizeof(line), "DNS: %s%s%s",
                  p->auto_dns ? "自动" : d1_s,
                  p->auto_dns ? "" : " / ",
-                 p->auto_dns ? "" : d2_s,
-                 p->security == WIFI_SEC_OPEN ? "<无>" : (p->password[0] ? p->password : "<空>"));
-    } else {
-        snprintf(line, sizeof(line), "加密: %s   密码: %s",
-                 wifi_security_short_name(p->security),
-                 p->security == WIFI_SEC_OPEN ? "<无>" : (p->password[0] ? p->password : "<空>"));
+                 p->auto_dns ? "" : d2_s);
+        font12_draw_line(GFX_TOP, 18, 109, 364, COL_TEXT_SUB, line);
     }
-    font12_draw_line(GFX_TOP, 18, 105, 364, COL_TEXT_SUB, line);
 
     if (p->proxy_enable) {
         snprintf(line, sizeof(line), "代理: %s:%u  认证:%s  MTU:%u",
@@ -1013,14 +1084,14 @@ static void draw_editor_screens(const WifiProfile *p,
                  (unsigned)p->proxy_port,
                  p->proxy_auth ? (p->proxy_user[0] ? p->proxy_user : "开") : "关",
                  (unsigned)p->mtu);
-        font12_draw_line(GFX_TOP, 18, 123, 364, COL_TEXT_WARN, line);
+        font12_draw_line(GFX_TOP, 18, p->dhcp ? 111 : 126, 364, COL_TEXT_WARN, line);
     } else {
         snprintf(line, sizeof(line), "代理: 关闭    MTU: %u (标准 1400)", (unsigned)p->mtu);
-        font12_draw_line(GFX_TOP, 18, 123, 364, COL_TEXT_MUTED, line);
+        font12_draw_line(GFX_TOP, 18, p->dhcp ? 111 : 126, 364, COL_TEXT_MUTED, line);
     }
 
-    font12_draw_line(GFX_TOP, 18, 143, 364, COL_TEXT_MUTED,
-                     "按 [START] 或点击下屏 [保存配置] 保存 · 按 [B] 取消返回");
+    font12_draw_line(GFX_TOP, 18, 144, 364, COL_TEXT_OK,
+                     "按 [START] 或点击 [保存配置] 保存 · 按 [B] 取消返回");
 
     fb_draw_card(GFX_TOP, 10, 170, 380, 62, COL_CARD_BG,
                  (err_msg && err_msg[0]) ? COL_RED_BD : COL_CARD_BD);
@@ -1073,18 +1144,14 @@ static void draw_editor_screens(const WifiProfile *p,
         if (tab == ED_TAB_BASIC) {
             switch (idx) {
                 case 0:
-                    lbl = "备注名称";
-                    snprintf(val, sizeof(val), "%s", p->name[0] ? p->name : "<点击输入>");
-                    break;
-                case 1:
                     lbl = "Wi-Fi SSID";
                     snprintf(val, sizeof(val), "%s", p->ssid_len ? (const char *)p->ssid : "<必填 UTF-8>");
                     break;
-                case 2:
+                case 1:
                     lbl = "加密方式";
                     snprintf(val, sizeof(val), "< %s >", wifi_security_short_name(p->security));
                     break;
-                case 3:
+                case 2:
                     lbl = "Wi-Fi 密码";
                     if (p->security == WIFI_SEC_OPEN) {
                         snprintf(val, sizeof(val), "<开放网络无需密码>");
@@ -1167,7 +1234,7 @@ bool ui_run_profile_editor(WifiProfile *profile,
     else profiles_init_default(&draft);
 
     int tab       = ED_TAB_BASIC;
-    int cursor    = is_edit ? 0 : 1;
+    int cursor    = 0;
     int dns_pick  = (dns_presets && dns_presets->count > 1) ? 1 : 0;
     char err_msg[96] = {0};
     int dirty     = 2;
@@ -1223,7 +1290,7 @@ bool ui_run_profile_editor(WifiProfile *profile,
             dirty = 2;
         } else if (kDown & (KEY_LEFT | KEY_RIGHT)) {
             int dir = (kDown & KEY_RIGHT) ? 1 : -1;
-            if (tab == ED_TAB_BASIC && cursor == 2) {
+            if (tab == ED_TAB_BASIC && cursor == 1) {
                 draft.security = (dir > 0) ? wifi_security_next_ui(draft.security)
                                            : wifi_security_prev_ui(draft.security);
                 dirty = 2;
@@ -1248,9 +1315,6 @@ bool ui_run_profile_editor(WifiProfile *profile,
                 else if (cursor == 6) { cycle_mtu(&draft, dir); dirty = 2; }
             }
         } else if (kDown & KEY_START) {
-            if (draft.name[0] == '\0' && draft.ssid_len > 0) {
-                snprintf(draft.name, sizeof(draft.name), "%s", (const char *)draft.ssid);
-            }
             if (profiles_validate(&draft, err_msg, sizeof(err_msg))) {
                 *profile = draft;
                 return true;
@@ -1260,12 +1324,6 @@ bool ui_run_profile_editor(WifiProfile *profile,
             err_msg[0] = '\0';
             if (tab == ED_TAB_BASIC) {
                 if (cursor == 0) {
-                    char tmp[WIFI_MAX_NAME_LEN + 1] = {0};
-                    if (prompt_swkbd_utf8("输入配置备注名 (UTF-8)", draft.name,
-                                          tmp, sizeof(tmp), WIFI_MAX_NAME_LEN, false)) {
-                        snprintf(draft.name, sizeof(draft.name), "%s", tmp);
-                    }
-                } else if (cursor == 1) {
                     char tmp[128] = {0};
                     if (prompt_swkbd_utf8("输入 Wi-Fi SSID (UTF-8 最长 32 字节)",
                                           (const char *)draft.ssid,
@@ -1277,14 +1335,11 @@ bool ui_run_profile_editor(WifiProfile *profile,
                         } else {
                             memcpy(draft.ssid, tmp, len + 1);
                             draft.ssid_len = (uint8_t)len;
-                            if (draft.name[0] == '\0') {
-                                snprintf(draft.name, sizeof(draft.name), "%s", tmp);
-                            }
                         }
                     }
-                } else if (cursor == 2) {
+                } else if (cursor == 1) {
                     draft.security = wifi_security_next_ui(draft.security);
-                } else if (cursor == 3 && draft.security != WIFI_SEC_OPEN) {
+                } else if (cursor == 2 && draft.security != WIFI_SEC_OPEN) {
                     char tmp[128] = {0};
                     if (prompt_swkbd_utf8("输入 Wi-Fi 密码 (明文, 8~64 字节)", draft.password,
                                           tmp, sizeof(tmp), WIFI_MAX_PASS_LEN, false)) {

@@ -149,7 +149,7 @@ WifiCrcMode wifi_slot_detect_crc_mode(const WifiSlotBlock *slot);
 bool        wifi_slot_apply_profile(WifiSlotBlock *slot, const WifiProfile *profile, WifiCrcMode crc_mode);
 bool        wifi_slot_apply_dns_only(WifiSlotBlock *slot, const DnsPreset *dns, WifiCrcMode crc_mode);
 void        wifi_slot_clear_block(WifiSlotBlock *slot, WifiCrcMode crc_mode);
-bool        wifi_slot_extract_profile(const WifiSlotBlock *slot, int slot_idx, WifiProfile *out_profile);
+bool        wifi_slot_extract_profile(const WifiSlotBlock *slot, WifiProfile *out_profile);
 
 #ifdef __3DS__
 
@@ -164,7 +164,7 @@ Result wifi_cfgi_get_blk8(u32 size, u32 blk_id, void *out_data);
 Result wifi_cfgi_set_blk8(u32 size, u32 blk_id, const void *in_data);
 Result wifi_cfgi_update_savegame(void);
 
-/* Multi-slot (0=Slot 1, 1=Slot 2, 2=Slot 3) NAND operations */
+/* Multi-slot (0=Slot 1, 1=Slot 2, 2=Slot 3) NAND + ac:i live-cache operations */
 Result wifi_slot_read(int slot_idx, WifiSlotBlock *out_slot);
 Result wifi_slot_write_raw(int slot_idx, const WifiSlotBlock *slot);
 bool   wifi_slot_backup_exists(int slot_idx);
@@ -174,14 +174,16 @@ Result wifi_slot_apply_and_commit(int slot_idx, const WifiProfile *profile);
 Result wifi_slot_apply_dns_commit(int slot_idx, const DnsPreset *dns);
 Result wifi_slots_apply_dns_all(const DnsPreset *dns, int *out_updated);
 Result wifi_slot_clear_commit(int slot_idx);
+Result wifi_slot_swap_nand(int slot_a, int slot_b);
 Result wifi_slot_import_profile(int slot_idx, WifiProfile *out_profile);
 void   wifi_slots_load_all(WifiSlotSummary slots[WIFI_SLOT_COUNT]);
 
-/* AC:U / SOC status & hot-reconnect */
+/* AC:I / AC:U / SOC status & hot-reconnect */
 typedef void (*WifiConnectProgressFn)(const char *stage, u32 elapsed_ms, u32 ac_status, void *user_ctx);
 
 Result wifi_net_init(void);
 void   wifi_net_exit(void);
+bool   wifi_aci_is_ready(void);
 void   wifi_net_query_status(WifiConnectReport *report);
 Result wifi_net_reconnect_slot(int slot_idx,
                                WifiConnectReport *report,

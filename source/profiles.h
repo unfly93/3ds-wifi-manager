@@ -8,9 +8,7 @@
 #define WIFI_MANAGER_DIR     "sdmc:/3ds/wifi-manager"
 #define WIFI_PROFILES_PATH   "sdmc:/3ds/wifi-manager/profiles.json"
 #define WIFI_DNS_PATH        "sdmc:/3ds/wifi-manager/dns_presets.json"
-#define WIFI_BACKUP_PATH     "sdmc:/3ds/wifi-manager/slot3_backup.bin"
 
-#define WIFI_MAX_NAME_LEN    64
 #define WIFI_MAX_SSID_LEN    32
 #define WIFI_MAX_PASS_LEN    64
 #define WIFI_MAX_PROXY_HOST  47
@@ -34,8 +32,7 @@ typedef enum {
 } WifiSecurity;
 
 typedef struct {
-    char         name[WIFI_MAX_NAME_LEN + 1];     /* UTF-8 display label */
-    uint8_t      ssid[WIFI_MAX_SSID_LEN + 1];     /* Raw UTF-8 SSID bytes (NUL-terminated for convenience) */
+    uint8_t      ssid[WIFI_MAX_SSID_LEN + 1];     /* Raw UTF-8 SSID bytes (NUL-terminated; also display name) */
     uint8_t      ssid_len;                        /* Exact byte length 1..32 */
     WifiSecurity security;                        /* Encryption enum */
     char         password[WIFI_MAX_PASS_LEN + 1]; /* Plaintext key/passphrase (0..64 bytes) */
@@ -80,11 +77,14 @@ typedef struct {
     size_t     capacity;
 } DnsPresetList;
 
-/* Wi-Fi profile list operations */
+/* Wi-Fi profile list operations (SD overflow/backup list, rows 4+) */
 void profiles_list_init(WifiProfileList *list);
 void profiles_list_free(WifiProfileList *list);
 bool profiles_list_add(WifiProfileList *list, const WifiProfile *profile);
+bool profiles_list_insert(WifiProfileList *list, size_t index, const WifiProfile *profile);
 bool profiles_list_remove(WifiProfileList *list, size_t index);
+bool profiles_list_swap(WifiProfileList *list, size_t a, size_t b);
+int  profiles_list_find_by_ssid(const WifiProfileList *list, const uint8_t *ssid, uint8_t ssid_len);
 void profiles_init_default(WifiProfile *p);
 
 /* DNS preset list operations */

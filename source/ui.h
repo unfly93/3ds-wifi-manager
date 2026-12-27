@@ -18,38 +18,40 @@ typedef enum {
 } UiLogLevel;
 
 typedef enum {
-    UI_ACT_NONE = 0,
-    UI_ACT_NEW  = 1, /* Dedicated [+ 新建 Wi-Fi 配置] touch button */
-    UI_ACT_HUB  = 2, /* Dedicated [快捷 DNS / 槽位管理] touch button */
-    UI_ACT_ROW  = 3  /* Tapped a profile row; *out_row_idx holds absolute index */
+    UI_ACT_NONE   = 0,
+    UI_ACT_NEW    = 1, /* Dedicated [+ 新建 Wi-Fi] touch button */
+    UI_ACT_DNS    = 2, /* Dedicated [修改 DNS] touch button */
+    UI_ACT_BACKUP = 3, /* Dedicated [备份 / 恢复] touch button */
+    UI_ACT_ROW    = 4  /* Tapped a row in the unified list (0..2 = Slots 1..3, 3+ = SD) */
 } UiTouchAction;
 
-/* Actions dispatched from the Slot & Quick DNS Hub back to main.c */
+/* Actions dispatched from the dedicated Quick DNS screen */
 typedef enum {
-    UI_HUB_APPLY_DNS    = 1, /* scope: 0..2 = Slot 1..3, 3 = All configured slots */
-    UI_HUB_ADD_DNS      = 2,
-    UI_HUB_DEL_DNS      = 3,
-    UI_HUB_EDIT_SLOT    = 4, /* Edit built-in NAND slot directly & commit back */
-    UI_HUB_CONNECT_SLOT = 5,
-    UI_HUB_IMPORT_SLOT  = 6,
-    UI_HUB_BACKUP_SLOT  = 7,
-    UI_HUB_RESTORE_SLOT = 8,
-    UI_HUB_CLEAR_SLOT   = 9
-} UiHubOp;
+    UI_DNS_APPLY = 1, /* scope: 0..2 = Slot 1..3, 3 = All configured slots */
+    UI_DNS_ADD   = 2,
+    UI_DNS_DEL   = 3
+} UiDnsOp;
+
+/* Actions dispatched from the Backup / Restore modal */
+typedef enum {
+    UI_BKP_BACKUP  = 1,
+    UI_BKP_RESTORE = 2
+} UiBackupOp;
 
 typedef struct {
-    const WifiProfileList   *profiles;
-    int                      selected_profile;
-    int                      target_slot;      /* 0..2 (default 2 = Slot 3) */
-    const WifiSlotSummary   *slots;            /* array of WIFI_SLOT_COUNT (3) */
+    const WifiProfileList   *profiles;     /* SD overflow profiles (rows 3+) */
+    int                      selected_row; /* Unified row index: 0..2 = Slots 1..3, 3+ = SD */
+    int                      target_slot;  /* 0..2 (default 2 = Slot 3) */
+    const WifiSlotSummary   *slots;        /* array of WIFI_SLOT_COUNT (3) */
     const WifiConnectReport *net;
     const char              *cfg_svc;
+    bool                     aci_ready;
     const char              *busy_banner;
     float                    busy_progress;
 } UiMainState;
 
-/* Callback invoked by Slot & Quick DNS Hub; returns true if hub should close immediately. */
-typedef bool (*UiHubDispatchFn)(UiHubOp op, int scope_or_slot, int preset_idx, void *user_ctx);
+typedef void (*UiDnsDispatchFn)(UiDnsOp op, int scope, int preset_idx, void *user_ctx);
+typedef void (*UiBackupDispatchFn)(UiBackupOp op, int slot_idx, void *user_ctx);
 
 void ui_init(bool mcu_ready);
 void ui_log(UiLogLevel level, const char *fmt, ...);
@@ -60,8 +62,8 @@ void ui_render_main(const UiMainState *st);
 /* Push identical frame into BOTH front & back buffers before a blocking op. */
 void ui_render_main_sync(const UiMainState *st);
 
-/* Hit-test bottom screen touch coordinates on the main screen. */
-UiTouchAction ui_hit_test_main(int tx, int ty, int total_profiles, int selected, int *out_row_idx);
+/* Hit-test bottom screen touch coordinates on the main unified-list screen. */
+UiTouchAction ui_hit_test_main(int tx, int ty, int total_rows, int selected_row, int *out_row_idx);
 
 /* Modal confirmation dialog (keeps top screen drawn cleanly to prevent flicker). */
 bool ui_confirm(const UiMainState *st,
@@ -79,11 +81,17 @@ bool ui_run_profile_editor(WifiProfile *profile,
                            const char *cfg_svc,
                            int target_slot);
 
-/* Interactive 2-tab Slot & Quick DNS Hub (3DS-DNS-Switcher + Built-in Slot Tools). */
-void ui_run_slot_dns_hub(UiMainState *st,
-                         DnsPresetList *dns_presets,
+/* Dedicated Quick DNS Switcher screen (opened from [修改 DNS] button). */
+void ui_run_dns_screen(UiMainState *st,
+                       DnsPresetList *dns_presets,
+                       int initial_slot,
+                       UiDnsDispatchFn dispatch,
+                       void *user_ctx);
+
+/* Dedicated Backup / Restore modal (opened from [备份 / 恢复] button). */
+void ui_run_backup_modal(UiMainState *st,
                          int *in_out_target_slot,
-                         UiHubDispatchFn dispatch,
+                         UiBackupDispatchFn dispatch,
                          void *user_ctx);
 
 /* Prompt user to create a new custom DNS preset via swkbd. */

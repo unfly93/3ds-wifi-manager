@@ -220,7 +220,7 @@ void wifi_slot_clear_block(WifiSlotBlock *slot, WifiCrcMode crc_mode) {
     slot_recompute_crc(slot, crc_mode);
 }
 
-bool wifi_slot_extract_profile(const WifiSlotBlock *slot, int slot_idx, WifiProfile *out_profile) {
+bool wifi_slot_extract_profile(const WifiSlotBlock *slot, WifiProfile *out_profile) {
     if (!slot || !out_profile) return false;
     profiles_init_default(out_profile);
 
@@ -237,10 +237,6 @@ bool wifi_slot_extract_profile(const WifiSlotBlock *slot, int slot_idx, WifiProf
     memcpy(out_profile->ssid, net->ssid, net->ssid_len);
     out_profile->ssid[net->ssid_len] = '\0';
     out_profile->ssid_len            = net->ssid_len;
-
-    snprintf(out_profile->name, sizeof(out_profile->name), "槽位%d: %s",
-             (slot_idx >= 0 && slot_idx < WIFI_SLOT_COUNT) ? (slot_idx + 1) : 3,
-             (const char *)out_profile->ssid);
 
     if (net->security_type <= WIFI_SEC_WPA2_PSK_AES) {
         out_profile->security = (WifiSecurity)net->security_type;
@@ -292,6 +288,7 @@ typedef enum {
 static Handle     s_cfg_handle  = 0;
 static CfgSvcType s_cfg_type    = CFG_SVC_NONE;
 static bool       s_ac_ready    = false;
+static bool       s_aci_ready   = false;
 static bool       s_soc_ready   = false;
 static u32       *s_soc_buf     = NULL;
 static bool       s_ptm_ready   = false;
@@ -299,6 +296,163 @@ static bool       s_ptm_ready   = false;
 #define SOC_BUFFER_ALIGN 0x1000
 #define SOC_BUFFER_SIZE  0x10000
 
+/* ============================================================================
+ * AC:I Exclusive IPC Wrappers (updates live ac sysmodule RAM cache + NAND)
+ * Verified against 3dbrew.org/wiki/AC_Services and libctru ac.c:
+ *   acInit() opens "ac:i" first (falling back to "ac:u"), so *acGetSessionHandle()
+ *   already holds an ac:i handle whenever app.rsf / HBL grants ac:i access.
+ * ============================================================================ */
+static Result aci_cmd_void(u16 cmd_id) {
+    Handle *h = acGetSessionHandle();
+    if (!h || *h == 0) return -1;
+    u32 *cmdbuf = getThreadCommandBuffer();
+    cmdbuf[0] = IPC_MakeHeader(cmd_id, 0, 0);
+    Result ret = svcSendSyncRequest(*h);
+    if (R_FAILED(ret)) return ret;
+    return (Result)cmdbuf[1];
+}
+
+static Result aci_cmd_u32(u16 cmd_id, u32 val) {
+    Handle *h = acGetSessionHandle();
+    if (!h || *h == 0) return -1;
+    u32 *cmdbuf = getThreadCommandBuffer();
+    cmdbuf[0] = IPC_MakeHeader(cmd_id, 1, 0);
+    cmdbuf[1] = val;
+    Result ret = svcSendSyncRequest(*h);
+    if (R_FAILED(ret)) return ret;
+    return (Result)cmdbuf[1];
+}
+
+static Result aci_cmd_set_staticbuf(u16 cmd_id, const void *buf, size_t size) {
+    Handle *h = acGetSessionHandle();
+    if (!h || *h == 0 || !buf) return -1;
+    u32 *cmdbuf = getThreadCommandBuffer();
+    cmdbuf[0] = IPC_MakeHeader(cmd_id, 0, 2);
+    cmdbuf[1] = IPC_Desc_StaticBuffer(size, 0);
+    cmdbuf[2] = (u32)buf;
+    Result ret = svcSendSyncRequest(*h);
+    if (R_FAILED(ret)) return ret;
+    return (Result)cmdbuf[1];
+}
+
+static Result aci_update_network_setting(u32 slot)     { return aci_cmd_u32(0x0402, slot); }
+static Result aci_remove_network_setting(u32 slot)     { return aci_cmd_u32(0x0403, slot); }
+static Result aci_flush_network_setting(void)          { return aci_cmd_void(0x0404); }
+static Result aci_initialize_network_setting(u32 slot) { return aci_cmd_u32(0x0406, slot); }
+
+static Result aci_sync_profile_to_slot(int slot_idx, const WifiProfile *profile, const u8 pmk[32]) {
+    if (!s_aci_ready || !profile || slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return -1;
+
+    u32 slot = (u32)slot_idx;
+    /* Load existing slot into AC's staging buffer; initialize if currently empty. */
+    Result res = ACI_LoadNetworkSetting(slot);
+    if (R_FAILED(res)) {
+        res = aci_initialize_network_setting(slot);
+        if (R_FAILED(res)) return res;
+    }
+
+    u8 ssid_buf[0x20];
+    memset(ssid_buf, 0, sizeof(ssid_buf));
+    memcpy(ssid_buf, profile->ssid, profile->ssid_len);
+
+    u8 pass_buf[0x40];
+    memset(pass_buf, 0, sizeof(pass_buf));
+    if (profile->security != WIFI_SEC_OPEN) {
+        size_t plen = strlen(profile->password);
+        if (plen > sizeof(pass_buf)) plen = sizeof(pass_buf);
+        memcpy(pass_buf, profile->password, plen);
+    }
+
+    u8 pmk_buf[0x20];
+    memset(pmk_buf, 0, sizeof(pmk_buf));
+    if (wifi_security_is_wpa(profile->security) && pmk) {
+        memcpy(pmk_buf, pmk, sizeof(pmk_buf));
+    }
+
+    u8 zero4[4] = {0, 0, 0, 0};
+
+    char proxy_host[0x30];
+    char proxy_user[0x20];
+    char proxy_pass[0x20];
+    memset(proxy_host, 0, sizeof(proxy_host));
+    memset(proxy_user, 0, sizeof(proxy_user));
+    memset(proxy_pass, 0, sizeof(proxy_pass));
+    bool use_proxy = (profile->proxy_enable && profile->proxy_host[0] != '\0');
+    if (use_proxy) {
+        snprintf(proxy_host, sizeof(proxy_host), "%s", profile->proxy_host);
+        if (profile->proxy_auth) {
+            snprintf(proxy_user, sizeof(proxy_user), "%s", profile->proxy_user);
+            snprintf(proxy_pass, sizeof(proxy_pass), "%s", profile->proxy_pass);
+        }
+    }
+
+    u16 mtu = (profile->mtu >= 576 && profile->mtu <= 1500) ? profile->mtu : WIFI_DEFAULT_MTU;
+
+    /* Populate AC's active staging buffer (3dbrew AC:I 0x040C .. 0x046E) */
+    if (R_FAILED(res = aci_cmd_u32(0x040C, 1))) return res; /* SetNetworkWirelessEnable */
+    if (R_FAILED(res = aci_cmd_u32(0x040E, 1))) return res; /* SetNetworkWirelessEditableEssidSecurity */
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0410, ssid_buf, sizeof(ssid_buf)))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x0412, (u32)profile->ssid_len))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x0414, (u32)profile->security))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0416, pass_buf, sizeof(pass_buf)))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0418, pmk_buf, sizeof(pmk_buf)))) return res;
+
+    if (R_FAILED(res = aci_cmd_u32(0x0448, profile->dhcp ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x044A, profile->auto_dns ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x044C, profile->dhcp ? zero4 : profile->ip, 4))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x044E, profile->dhcp ? zero4 : profile->gateway, 4))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0450, profile->dhcp ? zero4 : profile->subnet, 4))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0452, profile->auto_dns ? zero4 : profile->dns1, 4))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0454, profile->auto_dns ? zero4 : profile->dns2, 4))) return res;
+    (void)aci_cmd_u32(0x0456, 0); /* Reset scanless-connect cached flag */
+
+    if (R_FAILED(res = aci_cmd_u32(0x0460, use_proxy ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x0462, (use_proxy && profile->proxy_auth) ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x0464, use_proxy ? (u32)(profile->proxy_port ? profile->proxy_port : WIFI_DEFAULT_PORT) : 1U))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0466, proxy_host, sizeof(proxy_host)))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0468, proxy_user, sizeof(proxy_user)))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x046A, proxy_pass, sizeof(proxy_pass)))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x046E, (u32)mtu))) return res;
+
+    /* Commit to AC's live RAM cache and flush to NAND */
+    if (R_FAILED(res = aci_update_network_setting(slot))) return res;
+    if (R_FAILED(res = aci_flush_network_setting())) return res;
+
+    /* Verify raw UTF-8 SSID bytes survived AC:I without alteration */
+    u8 verify_ssid[0x20];
+    memset(verify_ssid, 0, sizeof(verify_ssid));
+    if (R_FAILED(ACI_LoadNetworkSetting(slot))) return -20;
+    if (R_FAILED(ACI_GetNetworkWirelessEssidSecuritySsid(verify_ssid))) return -21;
+    if (memcmp(verify_ssid, ssid_buf, sizeof(ssid_buf)) != 0) return -22;
+
+    return 0;
+}
+
+static Result aci_sync_dns_to_slot(int slot_idx, const DnsPreset *dns) {
+    if (!s_aci_ready || !dns || slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return -1;
+
+    u32 slot = (u32)slot_idx;
+    Result res = ACI_LoadNetworkSetting(slot);
+    if (R_FAILED(res)) return res;
+
+    u8 zero4[4] = {0, 0, 0, 0};
+    if (R_FAILED(res = aci_cmd_u32(0x044A, dns->auto_dns ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0452, dns->auto_dns ? zero4 : dns->dns1, 4))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0454, dns->auto_dns ? zero4 : dns->dns2, 4))) return res;
+    if (R_FAILED(res = aci_update_network_setting(slot))) return res;
+    return aci_flush_network_setting();
+}
+
+static Result aci_clear_slot(int slot_idx) {
+    if (!s_aci_ready || slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return -1;
+    Result res = aci_remove_network_setting((u32)slot_idx);
+    if (R_FAILED(res)) return res;
+    return aci_flush_network_setting();
+}
+
+/* ============================================================================
+ * CFG Service Init / Exit / Direct Block Access
+ * ============================================================================ */
 Result wifi_cfg_init(void) {
     if (s_cfg_handle != 0) return 0;
 
@@ -433,8 +587,17 @@ Result wifi_slot_backup(int slot_idx, bool overwrite, bool *out_created) {
 
     remove(path);
     if (rename(tmp_path, path) != 0) {
+        /* Fallback direct write for SDMC rename quirks */
+        FILE *dfp = fopen(path, "wb");
+        if (!dfp) {
+            remove(tmp_path);
+            return -4;
+        }
+        size_t dw = fwrite(&slot, 1, sizeof(slot), dfp);
+        int dfl = (fflush(dfp) == 0);
+        fclose(dfp);
         remove(tmp_path);
-        return -4;
+        if (dw != sizeof(slot) || !dfl) return -4;
     }
 
     if (out_created) *out_created = true;
@@ -453,6 +616,17 @@ Result wifi_slot_restore(int slot_idx) {
     fclose(fp);
     if (nread != sizeof(slot)) return -3;
 
+    /* 1. Sync into ac:i RAM cache so Luma/AC reflect restored slot immediately */
+    if (s_aci_ready) {
+        WifiProfile restored;
+        if (wifi_slot_extract_profile(&slot, &restored)) {
+            (void)aci_sync_profile_to_slot(slot_idx, &restored, slot.primary.pmk);
+        } else {
+            (void)aci_clear_slot(slot_idx);
+        }
+    }
+
+    /* 2. Write exact raw 0xC00 backup block via cfg:i to preserve every reserved byte */
     return wifi_slot_write_raw(slot_idx, &slot);
 }
 
@@ -472,6 +646,24 @@ Result wifi_slot_apply_and_commit(int slot_idx, const WifiProfile *profile) {
     if (!wifi_slot_apply_profile(&slot, profile, crc_mode)) {
         return -5;
     }
+
+    /* Primary path: commit via ac:i so AC's RAM cache (and Luma Rosalina!) updates
+     * immediately without reboot, while also persisting into Config Savegame. */
+    if (s_aci_ready) {
+        Result aci_res = aci_sync_profile_to_slot(slot_idx, profile, slot.primary.pmk);
+        if (R_SUCCEEDED(aci_res)) {
+            /* Double-check NAND raw block preserved exact UTF-8 bytes */
+            WifiSlotBlock verify;
+            if (R_SUCCEEDED(wifi_slot_read(slot_idx, &verify)) &&
+                verify.primary.is_set &&
+                verify.primary.ssid_len == profile->ssid_len &&
+                memcmp(verify.primary.ssid, profile->ssid, profile->ssid_len) == 0) {
+                return 0;
+            }
+        }
+    }
+
+    /* Fallback / UTF-8 guarantee: write our exact 0xC00 raw block via cfg:i */
     return wifi_slot_write_raw(slot_idx, &slot);
 }
 
@@ -491,6 +683,10 @@ Result wifi_slot_apply_dns_commit(int slot_idx, const DnsPreset *dns) {
     if (!wifi_slot_apply_dns_only(&slot, dns, crc_mode)) {
         return -6; /* Slot is empty */
     }
+
+    if (s_aci_ready && R_SUCCEEDED(aci_sync_dns_to_slot(slot_idx, dns))) {
+        return 0;
+    }
     return wifi_slot_write_raw(slot_idx, &slot);
 }
 
@@ -499,6 +695,8 @@ Result wifi_slots_apply_dns_all(const DnsPreset *dns, int *out_updated) {
     if (!dns) return -1;
 
     int updated = 0;
+    bool need_cfg_flush = false;
+
     for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
         WifiSlotBlock slot;
         if (R_FAILED(wifi_slot_read(i, &slot))) continue;
@@ -508,20 +706,35 @@ Result wifi_slots_apply_dns_all(const DnsPreset *dns, int *out_updated) {
         if (!wifi_slot_backup_exists(i)) {
             wifi_slot_backup(i, false, NULL);
         }
+
+        if (s_aci_ready && R_SUCCEEDED(aci_sync_dns_to_slot(i, dns))) {
+            updated++;
+            continue;
+        }
+
         Result wres = wifi_cfgi_set_blk8(WIFI_SLOT_BLK_SIZE, wifi_slot_blk_id(i), &slot);
         if (R_FAILED(wres)) return wres;
+        need_cfg_flush = true;
         updated++;
     }
 
     if (out_updated) *out_updated = updated;
     if (updated == 0) return -6;
-    return wifi_cfgi_update_savegame();
+    return need_cfg_flush ? wifi_cfgi_update_savegame() : 0;
 }
 
 Result wifi_slot_clear_commit(int slot_idx) {
     if (!wifi_slot_backup_exists(slot_idx)) {
         Result bres = wifi_slot_backup(slot_idx, false, NULL);
         if (R_FAILED(bres)) return bres;
+    }
+
+    if (s_aci_ready && R_SUCCEEDED(aci_clear_slot(slot_idx))) {
+        WifiSlotBlock verify;
+        if (R_SUCCEEDED(wifi_slot_read(slot_idx, &verify)) &&
+            !verify.primary.is_set && !verify.secondary.is_set) {
+            return 0;
+        }
     }
 
     WifiSlotBlock slot;
@@ -533,6 +746,33 @@ Result wifi_slot_clear_commit(int slot_idx) {
     return wifi_slot_write_raw(slot_idx, &slot);
 }
 
+Result wifi_slot_swap_nand(int slot_a, int slot_b) {
+    if (slot_a < 0 || slot_a >= WIFI_SLOT_COUNT ||
+        slot_b < 0 || slot_b >= WIFI_SLOT_COUNT ||
+        slot_a == slot_b) {
+        return -1;
+    }
+
+    WifiSlotBlock blk_a, blk_b;
+    Result ra = wifi_slot_read(slot_a, &blk_a);
+    Result rb = wifi_slot_read(slot_b, &blk_b);
+    if (R_FAILED(ra)) return ra;
+    if (R_FAILED(rb)) return rb;
+
+    WifiProfile prof_a, prof_b;
+    bool occ_a = wifi_slot_extract_profile(&blk_a, &prof_a);
+    bool occ_b = wifi_slot_extract_profile(&blk_b, &prof_b);
+    if (!occ_a && !occ_b) return 0;
+
+    Result res = occ_b ? wifi_slot_apply_and_commit(slot_a, &prof_b)
+                       : wifi_slot_clear_commit(slot_a);
+    if (R_FAILED(res)) return res;
+
+    res = occ_a ? wifi_slot_apply_and_commit(slot_b, &prof_a)
+                : wifi_slot_clear_commit(slot_b);
+    return res;
+}
+
 Result wifi_slot_import_profile(int slot_idx, WifiProfile *out_profile) {
     if (!out_profile) return -1;
 
@@ -540,7 +780,7 @@ Result wifi_slot_import_profile(int slot_idx, WifiProfile *out_profile) {
     Result res = wifi_slot_read(slot_idx, &slot);
     if (R_FAILED(res)) return res;
 
-    if (!wifi_slot_extract_profile(&slot, slot_idx, out_profile)) {
+    if (!wifi_slot_extract_profile(&slot, out_profile)) {
         return -6;
     }
     return 0;
@@ -555,13 +795,13 @@ void wifi_slots_load_all(WifiSlotSummary slots[WIFI_SLOT_COUNT]) {
 
         WifiSlotBlock blk;
         if (R_SUCCEEDED(wifi_slot_read(i, &blk))) {
-            slots[i].occupied = wifi_slot_extract_profile(&blk, i, &slots[i].profile);
+            slots[i].occupied = wifi_slot_extract_profile(&blk, &slots[i].profile);
         }
     }
 }
 
 /* ============================================================================
- * AC:U & SOC Networking Helpers (No-Reboot Immediate Reconnect to Any Slot)
+ * AC:I / AC:U & SOC Networking Helpers (No-Reboot Immediate Reconnect)
  * ============================================================================ */
 static Result acu_close_async_ipc(Handle close_event) {
     Handle *ac_handle = acGetSessionHandle();
@@ -602,6 +842,11 @@ Result wifi_net_init(void) {
         Result res = acInit();
         if (R_FAILED(res)) return res;
         s_ac_ready = true;
+
+        /* Probe whether acInit() obtained privileged "ac:i" vs unprivileged "ac:u".
+         * On ac:u, 0x04010040 returns 0xD900182F (OS invalid command). */
+        Result probe = ACI_LoadNetworkSetting(0);
+        s_aci_ready = (probe != (Result)0xD900182F);
     }
 
     if (!s_soc_ready) {
@@ -629,12 +874,17 @@ void wifi_net_exit(void) {
     }
     if (s_ac_ready) {
         acExit();
-        s_ac_ready = false;
+        s_ac_ready  = false;
+        s_aci_ready = false;
     }
     if (s_ptm_ready) {
         ptmuExit();
         s_ptm_ready = false;
     }
+}
+
+bool wifi_aci_is_ready(void) {
+    return s_aci_ready;
 }
 
 void wifi_net_query_status(WifiConnectReport *report) {
@@ -682,12 +932,10 @@ void wifi_net_query_status(WifiConnectReport *report) {
     }
 }
 
-static u32 ap_type_for_slot(int slot_idx) {
-    switch (slot_idx) {
-        case 0:  return AC_AP_TYPE_SLOT1;
-        case 1:  return AC_AP_TYPE_SLOT2;
-        default: return AC_AP_TYPE_SLOT3;
-    }
+/* Matches Luma3DS Rosalina sysconfig.c: Slot 1 = BIT(0)=1, Slot 2 = BIT(1)=2, Slot 3 = BIT(2)=4. */
+static u8 ap_type_for_slot(int slot_idx) {
+    if (slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) slot_idx = WIFI_DEFAULT_SLOT_IDX;
+    return (u8)(1U << slot_idx);
 }
 
 Result wifi_net_reconnect_slot(int slot_idx,
