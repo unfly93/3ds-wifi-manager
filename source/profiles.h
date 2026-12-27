@@ -99,7 +99,8 @@ bool dns_presets_save_file(const DnsPresetList *list, const char *path,
 
 /* Directory & JSON file persistence */
 bool profiles_ensure_dir(const char *path);
-bool profiles_load_file(WifiProfileList *list, const char *path, bool create_sample_if_missing,
+bool profiles_file_exists(const char *path);
+bool profiles_load_file(WifiProfileList *list, const char *path,
                         char *err_buf, size_t err_sz);
 bool profiles_save_file(const WifiProfileList *list, const char *path,
                         char *err_buf, size_t err_sz);

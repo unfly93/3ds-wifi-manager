@@ -13,7 +13,6 @@ typedef struct {
     WifiConnectReport net;
     int               selected_profile;
     int               target_slot; /* 0..2, defaults to 2 (Slot 3) */
-    bool              show_password;
     u64               last_draw_ms;
     int               connecting_slot;
 } AppCtx;
@@ -26,7 +25,6 @@ static UiMainState make_ui_state(const AppCtx *ctx, const char *busy_banner, flo
     st.slots            = ctx->slots;
     st.net              = &ctx->net;
     st.cfg_svc          = wifi_cfg_service_name();
-    st.show_password    = ctx->show_password;
     st.busy_banner      = busy_banner;
     st.busy_progress    = busy_prog;
     return st;
@@ -106,7 +104,7 @@ static void action_apply_and_connect(AppCtx *ctx) {
     }
 
     /* Safety guard: confirm before overwriting non-empty Slot 1 or Slot 2.
-     * Slot 3 remains 1-step instant hot-swap! */
+     * Slot 3 stays 1-step instant hot-swap! */
     if (slot != WIFI_DEFAULT_SLOT_IDX && ctx->slots[slot].occupied) {
         char line1[96], line2[96];
         snprintf(line1, sizeof(line1), "槽位 %d 当前已有: %s",
@@ -138,7 +136,7 @@ static void action_apply_and_connect(AppCtx *ctx) {
 
 static void action_new_profile(AppCtx *ctx) {
     WifiProfile p;
-    if (!ui_run_profile_editor(&p, false, &ctx->dns_presets,
+    if (!ui_run_profile_editor(&p, false, NULL, &ctx->dns_presets,
                                wifi_cfg_service_name(), ctx->target_slot)) {
         ui_log(UI_LOG_INFO, "已取消新建配置");
         return;
@@ -152,9 +150,12 @@ static void action_new_profile(AppCtx *ctx) {
 }
 
 static void action_edit_profile(AppCtx *ctx) {
-    if (ctx->profiles.count == 0) return;
+    if (ctx->profiles.count == 0) {
+        ui_log(UI_LOG_WARN, "暂无配置可编辑");
+        return;
+    }
     WifiProfile p = ctx->profiles.items[ctx->selected_profile];
-    if (!ui_run_profile_editor(&p, true, &ctx->dns_presets,
+    if (!ui_run_profile_editor(&p, true, NULL, &ctx->dns_presets,
                                wifi_cfg_service_name(), ctx->target_slot)) {
         ui_log(UI_LOG_INFO, "已取消编辑");
         return;
@@ -164,13 +165,16 @@ static void action_edit_profile(AppCtx *ctx) {
 }
 
 static void action_delete_profile(AppCtx *ctx) {
-    if (ctx->profiles.count == 0) return;
+    if (ctx->profiles.count == 0) {
+        ui_log(UI_LOG_WARN, "暂无配置可删除");
+        return;
+    }
     const WifiProfile *p = &ctx->profiles.items[ctx->selected_profile];
     char line1[96];
-    snprintf(line1, sizeof(line1), "确定删除配置 \"%s\" 吗？", p->name);
+    snprintf(line1, sizeof(line1), "是否删除配置 \"%s\"？", p->name);
     UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-    if (!ui_confirm(&st, "删除 SD Wi-Fi 配置", line1,
-                    "将同步更新 sdmc:/3ds/wifi-manager/profiles.json。", true)) {
+    if (!ui_confirm(&st, "确认删除 Wi-Fi 配置", line1,
+                    "删除后将立即更新 SD 卡上的 profiles.json。", true)) {
         ui_log(UI_LOG_INFO, "已取消删除");
         return;
     }
@@ -178,7 +182,7 @@ static void action_delete_profile(AppCtx *ctx) {
     if (ctx->selected_profile >= (int)ctx->profiles.count && ctx->selected_profile > 0) {
         ctx->selected_profile--;
     }
-    ui_log(UI_LOG_OK, "已删除选中的 SD 配置");
+    ui_log(UI_LOG_OK, "已删除选中的 Wi-Fi 配置");
     save_profiles_with_log(&ctx->profiles);
 }
 
@@ -237,12 +241,43 @@ static bool on_hub_dispatch(UiHubOp op, int scope_or_slot, int preset_idx, void 
                 return false;
             }
             char line1[96];
-            snprintf(line1, sizeof(line1), "确定删除 DNS 预设 \"%s\" 吗？",
+            snprintf(line1, sizeof(line1), "是否删除 DNS 预设 \"%s\"？",
                      ctx->dns_presets.items[preset_idx].name);
             UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-            if (ui_confirm(&st, "删除 DNS 预设", line1, "将同步更新 dns_presets.json。", true)) {
+            if (ui_confirm(&st, "确认删除 DNS 预设", line1, "将同步更新 dns_presets.json。", true)) {
                 dns_list_remove(&ctx->dns_presets, (size_t)preset_idx);
                 save_dns_with_log(&ctx->dns_presets);
+            }
+            return false;
+        }
+
+        case UI_HUB_EDIT_SLOT: {
+            if (!wifi_cfg_is_ready()) {
+                ui_log(UI_LOG_ERR, "CFG 服务不可用，无法编辑自带槽位");
+                return false;
+            }
+            WifiProfile draft;
+            bool had_data = ctx->slots[scope_or_slot].occupied;
+            if (had_data) {
+                draft = ctx->slots[scope_or_slot].profile;
+            } else {
+                profiles_init_default(&draft);
+            }
+
+            char title[64];
+            snprintf(title, sizeof(title), "直接编辑主机内置 槽位 %d", scope_or_slot + 1);
+            if (!ui_run_profile_editor(&draft, had_data, title, &ctx->dns_presets,
+                                       wifi_cfg_service_name(), scope_or_slot)) {
+                ui_log(UI_LOG_INFO, "已取消编辑槽位 %d", scope_or_slot + 1);
+                return false;
+            }
+
+            Result r = wifi_slot_apply_and_commit(scope_or_slot, &draft);
+            wifi_slots_load_all(ctx->slots);
+            if (R_SUCCEEDED(r)) {
+                ui_log(UI_LOG_OK, "已将修改直接写入 NAND 槽位 %d!", scope_or_slot + 1);
+            } else {
+                ui_log(UI_LOG_ERR, "写回槽位 %d 失败: 0x%08lX", scope_or_slot + 1, (unsigned long)r);
             }
             return false;
         }
@@ -253,7 +288,7 @@ static bool on_hub_dispatch(UiHubOp op, int scope_or_slot, int preset_idx, void 
                 return false;
             }
             run_connect_slot(ctx, scope_or_slot);
-            return true; /* Return to main screen to show live connected state */
+            return true;
         }
 
         case UI_HUB_IMPORT_SLOT: {
@@ -331,9 +366,9 @@ static bool on_hub_dispatch(UiHubOp op, int scope_or_slot, int preset_idx, void 
                 return false;
             }
             char l1[96];
-            snprintf(l1, sizeof(l1), "将清空 NAND 槽位 %d (SD 备份不会被删除)。", scope_or_slot + 1);
+            snprintf(l1, sizeof(l1), "是否清空 NAND 槽位 %d？(SD 备份会保留)", scope_or_slot + 1);
             UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-            if (!ui_confirm(&st, "清空 NAND Wi-Fi 槽位", l1, "确定清空该槽位吗？", true)) {
+            if (!ui_confirm(&st, "清空 NAND Wi-Fi 槽位", l1, "清空后该槽位将变为空槽位。", true)) {
                 return false;
             }
             Result r = wifi_slot_clear_commit(scope_or_slot);
@@ -345,10 +380,6 @@ static bool on_hub_dispatch(UiHubOp op, int scope_or_slot, int preset_idx, void 
             }
             return false;
         }
-
-        case UI_HUB_DEL_PROFILE:
-            action_delete_profile(ctx);
-            return false;
 
         default:
             return false;
@@ -393,7 +424,7 @@ int main(int argc, char **argv) {
         ui_log(UI_LOG_WARN, "AC 网络服务初始化失败: 0x%08lX", (unsigned long)net_res);
     }
 
-    /* 3. Ensure SD directory & auto-backup all 3 original NAND slots on first run */
+    /* 3. Auto-backup all 3 original NAND slots on first launch & load their live summaries */
     profiles_ensure_dir(WIFI_MANAGER_DIR);
     if (wifi_cfg_is_ready()) {
         int backed = 0;
@@ -409,13 +440,28 @@ int main(int argc, char **argv) {
     }
     wifi_slots_load_all(ctx.slots);
 
-    /* 4. Load SD Wi-Fi profiles & DNS presets */
+    /* 4. Load profiles.json; if missing (first run), auto-copy 3DS built-in Slot 1~3 as initial entries! */
     char err[64] = {0};
-    if (profiles_load_file(&ctx.profiles, WIFI_PROFILES_PATH, true, err, sizeof(err))) {
+    if (!profiles_file_exists(WIFI_PROFILES_PATH)) {
+        int copied = 0;
+        for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+            if (ctx.slots[i].occupied) {
+                profiles_list_add(&ctx.profiles, &ctx.slots[i].profile);
+                copied++;
+            }
+        }
+        profiles_save_file(&ctx.profiles, WIFI_PROFILES_PATH, err, sizeof(err));
+        if (copied > 0) {
+            ui_log(UI_LOG_OK, "首次启动已自动复制内置 %d 个 Wi-Fi 到配置库", copied);
+        } else {
+            ui_log(UI_LOG_INFO, "内置三槽位均为空，请点击 [+ 新建 Wi-Fi 配置]");
+        }
+    } else if (profiles_load_file(&ctx.profiles, WIFI_PROFILES_PATH, err, sizeof(err))) {
         ui_log(UI_LOG_OK, "已加载 %u 条 Wi-Fi 配置 (默认目标: 槽位 3)", (unsigned)ctx.profiles.count);
     } else {
         ui_log(UI_LOG_ERR, "加载配置失败: %s", err);
     }
+
     dns_presets_load_file(&ctx.dns_presets, WIFI_DNS_PATH, true, err, sizeof(err));
 
     int dirty = 2;
@@ -436,20 +482,23 @@ int main(int argc, char **argv) {
                                                  ctx.selected_profile,
                                                  &tapped_row);
             switch (act) {
-                case UI_ACT_SLOT1: ctx.target_slot = 0; dirty = 2; break;
-                case UI_ACT_SLOT2: ctx.target_slot = 1; dirty = 2; break;
-                case UI_ACT_SLOT3: ctx.target_slot = 2; dirty = 2; break;
-                case UI_ACT_NEW:   kDown |= KEY_X; break;
-                case UI_ACT_APPLY: kDown |= KEY_A; break;
-                case UI_ACT_EDIT:  kDown |= KEY_B; break;
-                case UI_ACT_HUB:   kDown |= KEY_Y; break;
+                case UI_ACT_NEW:
+                    action_new_profile(&ctx);
+                    gfxSetDoubleBuffering(GFX_TOP, true);
+                    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+                    dirty = 2;
+                    break;
+                case UI_ACT_HUB:
+                    kDown |= KEY_Y;
+                    break;
                 case UI_ACT_ROW:
                     if (tapped_row >= 0 && tapped_row < (int)ctx.profiles.count) {
                         ctx.selected_profile = tapped_row;
                         dirty = 2;
                     }
                     break;
-                default: break;
+                default:
+                    break;
             }
         }
 
@@ -472,20 +521,12 @@ int main(int argc, char **argv) {
             dirty = 2;
         }
 
-        if (kDown & KEY_SELECT) {
-            ctx.show_password = !ctx.show_password;
-            dirty = 2;
-        } else if (kDown & KEY_A) {
+        if (kDown & KEY_A) {
             action_apply_and_connect(&ctx);
             gfxSetDoubleBuffering(GFX_TOP, true);
             gfxSetDoubleBuffering(GFX_BOTTOM, true);
             dirty = 2;
         } else if (kDown & KEY_X) {
-            action_new_profile(&ctx);
-            gfxSetDoubleBuffering(GFX_TOP, true);
-            gfxSetDoubleBuffering(GFX_BOTTOM, true);
-            dirty = 2;
-        } else if (kDown & KEY_B) {
             action_edit_profile(&ctx);
             gfxSetDoubleBuffering(GFX_TOP, true);
             gfxSetDoubleBuffering(GFX_BOTTOM, true);
@@ -496,6 +537,9 @@ int main(int argc, char **argv) {
             wifi_slots_load_all(ctx.slots);
             gfxSetDoubleBuffering(GFX_TOP, true);
             gfxSetDoubleBuffering(GFX_BOTTOM, true);
+            dirty = 2;
+        } else if (kDown & KEY_SELECT) {
+            action_delete_profile(&ctx);
             dirty = 2;
         }
 

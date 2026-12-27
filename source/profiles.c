@@ -378,43 +378,10 @@ static char *read_entire_file(const char *path, char *err_buf, size_t err_sz) {
     return buf;
 }
 
-static void populate_sample_profiles(WifiProfileList *list) {
-    WifiProfile p;
-
-    profiles_init_default(&p);
-    snprintf(p.name, sizeof(p.name), "Home Wi-Fi (示例)");
-    const char *ssid1 = "MyHome_2.4G";
-    p.ssid_len = (uint8_t)strlen(ssid1);
-    memcpy(p.ssid, ssid1, p.ssid_len + 1);
-    p.security = WIFI_SEC_WPA2_PSK_AES;
-    snprintf(p.password, sizeof(p.password), "12345678");
-    profiles_list_add(list, &p);
-
-    /* UTF-8 Chinese SSID example: "客厅WiFi" (10 bytes) */
-    profiles_init_default(&p);
-    snprintf(p.name, sizeof(p.name), "客厅 Wi-Fi (中文示例)");
-    const char *ssid2 = "\xE5\xAE\xA2\xE5\x8E\x85WiFi";
-    p.ssid_len = (uint8_t)strlen(ssid2);
-    memcpy(p.ssid, ssid2, p.ssid_len + 1);
-    p.security = WIFI_SEC_WPA2_PSK_AES;
-    snprintf(p.password, sizeof(p.password), "88888888");
-    profiles_list_add(list, &p);
-
-    profiles_init_default(&p);
-    snprintf(p.name, sizeof(p.name), "静态 IP 实验室");
-    const char *ssid3 = "LabHotspot";
-    p.ssid_len = (uint8_t)strlen(ssid3);
-    memcpy(p.ssid, ssid3, p.ssid_len + 1);
-    p.security = WIFI_SEC_WPA2_PSK_AES;
-    snprintf(p.password, sizeof(p.password), "labpassword");
-    p.dhcp     = false;
-    p.auto_dns = false;
-    profiles_parse_ipv4("192.168.1.50", p.ip);
-    profiles_parse_ipv4("255.255.255.0", p.subnet);
-    profiles_parse_ipv4("192.168.1.1", p.gateway);
-    profiles_parse_ipv4("1.1.1.1", p.dns1);
-    profiles_parse_ipv4("8.8.8.8", p.dns2);
-    profiles_list_add(list, &p);
+bool profiles_file_exists(const char *path) {
+    if (!path) return false;
+    struct stat st;
+    return stat(path, &st) == 0;
 }
 
 static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
@@ -578,7 +545,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
     return ok;
 }
 
-bool profiles_load_file(WifiProfileList *list, const char *path, bool create_sample_if_missing,
+bool profiles_load_file(WifiProfileList *list, const char *path,
                         char *err_buf, size_t err_sz) {
     if (!list || !path) {
         set_err(err_buf, err_sz, "读取参数无效");
@@ -589,14 +556,6 @@ bool profiles_load_file(WifiProfileList *list, const char *path, bool create_sam
 
     char *buf = read_entire_file(path, err_buf, err_sz);
     if (!buf) {
-        if (create_sample_if_missing) {
-            populate_sample_profiles(list);
-            if (!profiles_save_file(list, path, err_buf, err_sz)) {
-                return false;
-            }
-            set_err(err_buf, err_sz, "已创建示例 profiles.json");
-            return true;
-        }
         set_err(err_buf, err_sz, "未找到 profiles.json");
         return false;
     }

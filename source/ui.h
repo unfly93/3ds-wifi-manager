@@ -18,15 +18,10 @@ typedef enum {
 } UiLogLevel;
 
 typedef enum {
-    UI_ACT_NONE   = 0,
-    UI_ACT_SLOT1  = 1,
-    UI_ACT_SLOT2  = 2,
-    UI_ACT_SLOT3  = 3,
-    UI_ACT_NEW    = 4,
-    UI_ACT_APPLY  = 5,
-    UI_ACT_EDIT   = 6,
-    UI_ACT_HUB    = 7,
-    UI_ACT_ROW    = 8 /* tapped profile row; *out_row_idx holds absolute index */
+    UI_ACT_NONE = 0,
+    UI_ACT_NEW  = 1, /* Dedicated [+ 新建 Wi-Fi 配置] touch button */
+    UI_ACT_HUB  = 2, /* Dedicated [快捷 DNS / 槽位管理] touch button */
+    UI_ACT_ROW  = 3  /* Tapped a profile row; *out_row_idx holds absolute index */
 } UiTouchAction;
 
 /* Actions dispatched from the Slot & Quick DNS Hub back to main.c */
@@ -34,12 +29,12 @@ typedef enum {
     UI_HUB_APPLY_DNS    = 1, /* scope: 0..2 = Slot 1..3, 3 = All configured slots */
     UI_HUB_ADD_DNS      = 2,
     UI_HUB_DEL_DNS      = 3,
-    UI_HUB_CONNECT_SLOT = 4,
-    UI_HUB_IMPORT_SLOT  = 5,
-    UI_HUB_BACKUP_SLOT  = 6,
-    UI_HUB_RESTORE_SLOT = 7,
-    UI_HUB_CLEAR_SLOT   = 8,
-    UI_HUB_DEL_PROFILE  = 9
+    UI_HUB_EDIT_SLOT    = 4, /* Edit built-in NAND slot directly & commit back */
+    UI_HUB_CONNECT_SLOT = 5,
+    UI_HUB_IMPORT_SLOT  = 6,
+    UI_HUB_BACKUP_SLOT  = 7,
+    UI_HUB_RESTORE_SLOT = 8,
+    UI_HUB_CLEAR_SLOT   = 9
 } UiHubOp;
 
 typedef struct {
@@ -49,7 +44,6 @@ typedef struct {
     const WifiSlotSummary   *slots;            /* array of WIFI_SLOT_COUNT (3) */
     const WifiConnectReport *net;
     const char              *cfg_svc;
-    bool                     show_password;
     const char              *busy_banner;
     float                    busy_progress;
 } UiMainState;
@@ -76,14 +70,16 @@ bool ui_confirm(const UiMainState *st,
                 const char *line2,
                 bool danger);
 
-/* Interactive 3-tab detailed Wi-Fi profile editor (Basic / IP&DNS / Proxy&MTU). */
+/* Interactive 3-tab detailed Wi-Fi profile editor (Basic / IP&DNS / Proxy&MTU).
+ * custom_title may be NULL for default new/edit title. */
 bool ui_run_profile_editor(WifiProfile *profile,
                            bool is_edit,
+                           const char *custom_title,
                            const DnsPresetList *dns_presets,
                            const char *cfg_svc,
                            int target_slot);
 
-/* Interactive 2-tab Slot & Quick DNS Hub (3DS-DNS-Switcher + WifiManager tools). */
+/* Interactive 2-tab Slot & Quick DNS Hub (3DS-DNS-Switcher + Built-in Slot Tools). */
 void ui_run_slot_dns_hub(UiMainState *st,
                          DnsPresetList *dns_presets,
                          int *in_out_target_slot,
