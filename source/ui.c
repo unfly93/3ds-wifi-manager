@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
 /* ============================================================================
  * Palette (3DSDrop dark slate & ocean blue visual language)
@@ -39,21 +41,86 @@
 #define COL_TEXT_ERR    RGB8(248, 113, 113)
 
 #define MAIN_LIST_ROWS  7
-#define LOG_CAP         8
+#define LOG_CAP         16
+#define LOG_MAIN_LINES  6
+#define LOG_FILE_MAX    (128 * 1024)
 
 typedef struct {
     UiLogLevel level;
-    char       text[112];
+    char       text[256];
 } UiLogEntry;
 
 static UiLogEntry s_logs[LOG_CAP];
-static int        s_log_count = 0;
-static bool       s_mcu_ready = false;
+static int        s_log_count     = 0;
+static bool       s_mcu_ready     = false;
+static bool       s_log_file_ok   = false;
+
+static const char *log_level_tag(UiLogLevel lvl) {
+    switch (lvl) {
+        case UI_LOG_OK:   return "OK";
+        case UI_LOG_WARN: return "WARN";
+        case UI_LOG_ERR:  return "ERR";
+        default:          return "INFO";
+    }
+}
+
+static void log_append_file(UiLogLevel lvl, const char *msg) {
+    if (!s_log_file_ok || !msg) return;
+    FILE *fp = fopen(WIFI_DEBUG_LOG_PATH, "a");
+    if (!fp) return;
+    time_t now = time(NULL);
+    struct tm *tm = localtime(&now);
+    fprintf(fp, "[%02d:%02d:%02d][%s] %s\n",
+            tm ? tm->tm_hour : 0,
+            tm ? tm->tm_min  : 0,
+            tm ? tm->tm_sec  : 0,
+            log_level_tag(lvl),
+            msg);
+    fclose(fp);
+}
 
 void ui_init(bool mcu_ready) {
-    s_mcu_ready = mcu_ready;
-    s_log_count = 0;
+    s_mcu_ready   = mcu_ready;
+    s_log_count   = 0;
+    s_log_file_ok = false;
     memset(s_logs, 0, sizeof(s_logs));
+}
+
+void ui_log_init_file(void) {
+    profiles_ensure_dir(WIFI_MANAGER_DIR);
+
+    struct stat st;
+    const char *mode = "a";
+    if (stat(WIFI_DEBUG_LOG_PATH, &st) == 0 && st.st_size > LOG_FILE_MAX) {
+        mode = "w"; /* Rotate when exceeding 128 KB */
+    }
+
+    FILE *fp = fopen(WIFI_DEBUG_LOG_PATH, mode);
+    if (!fp) {
+        s_log_file_ok = false;
+        return;
+    }
+
+    time_t now = time(NULL);
+    struct tm *tm = localtime(&now);
+    fprintf(fp, "\n=== 3DS Wi-Fi Manager v3.2.0 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
+            tm ? (tm->tm_year + 1900) : 0,
+            tm ? (tm->tm_mon + 1)     : 0,
+            tm ? tm->tm_mday          : 0,
+            tm ? tm->tm_hour          : 0,
+            tm ? tm->tm_min           : 0,
+            tm ? tm->tm_sec           : 0);
+    fclose(fp);
+    s_log_file_ok = true;
+}
+
+void ui_log_file(UiLogLevel level, const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    log_append_file(level, buf);
 }
 
 void ui_log(UiLogLevel level, const char *fmt, ...) {
@@ -66,10 +133,14 @@ void ui_log(UiLogLevel level, const char *fmt, ...) {
     }
     slot->level = level;
 
+    char full[256];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(slot->text, sizeof(slot->text), fmt, ap);
+    vsnprintf(full, sizeof(full), fmt, ap);
     va_end(ap);
+
+    snprintf(slot->text, sizeof(slot->text), "%s", full);
+    log_append_file(level, full);
 }
 
 static u32 log_level_color(UiLogLevel lvl) {
@@ -106,10 +177,9 @@ static int calc_scroll_start(int selected, int total, int visible) {
 }
 
 /* ============================================================================
- * Shared Top Header (with integrated online IP status) + 3 Spacious Slot Cards
- * highlight_slot: -1 none, 0..2 single slot, 3 = all slots
+ * Shared Top Header Bar (y=0..24) with integrated online IP status
  * ============================================================================ */
-static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot) {
+static void draw_top_header_bar(const UiMainState *st) {
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, COL_TOP_BG);
     fb_fill_rect(GFX_TOP, 0, 0, 400, 24, COL_HEADER_BG);
     font12_draw_line(GFX_TOP, 8, 6, 126, RGB8(255, 255, 255), "3DS Wi-Fi Manager");
@@ -136,6 +206,14 @@ static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot)
     }
 
     fb_draw_topbar_status(s_mcu_ready);
+}
+
+/* ============================================================================
+ * Top Header + 3 Spacious Slot Cards (used by DNS screen to visualize scope)
+ * highlight_slot: -1 none, 0..2 single slot, 3 = all slots
+ * ============================================================================ */
+static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot) {
+    draw_top_header_bar(st);
 
     /* 3 Spacious Horizontal NAND Slot Cards (y=30, h=76, x=10 / 139 / 268, w=122) */
     for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
@@ -193,7 +271,7 @@ static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot)
     }
 }
 
-/* Latest activity log line shared by every top screen (y=211) */
+/* Latest activity log line shared by secondary screens (DNS screen y=211) */
 static void draw_top_log_line(void) {
     if (s_log_count > 0) {
         const UiLogEntry *last = &s_logs[s_log_count - 1];
@@ -203,8 +281,35 @@ static void draw_top_log_line(void) {
     }
 }
 
+/* Multi-line scrollable log card (newest line at bottom) */
+static void draw_top_log_card(int x, int y, int w, int h, int max_lines) {
+    fb_draw_card(GFX_TOP, x, y, w, h, COL_CARD_BG, COL_CARD_BD);
+    fb_fill_rect(GFX_TOP, x + 1, y + 1, w - 2, 16, RGB8(30, 38, 54));
+    font12_draw_line(GFX_TOP, x + 8, y + 3, 120, COL_TEXT_INFO, "运行日志");
+
+    const char *file_tag = s_log_file_ok ? "已记录 debug.log" : "仅屏幕日志";
+    int fw = font12_measure_text(file_tag);
+    font12_draw_line(GFX_TOP, x + w - fw - 8, y + 3, fw + 4,
+                     s_log_file_ok ? COL_TEXT_MUTED : COL_TEXT_WARN, file_tag);
+
+    int show = (s_log_count < max_lines) ? s_log_count : max_lines;
+    int start = s_log_count - show;
+    int row_y0 = y + 20;
+    for (int i = 0; i < show; i++) {
+        const UiLogEntry *le = &s_logs[start + i];
+        u32 lc = log_level_color(le->level);
+        int ry = row_y0 + i * 14;
+        fb_fill_rect(GFX_TOP, x + 8, ry + 4, 4, 4, lc);
+        font12_draw_line(GFX_TOP, x + 16, ry, w - 24, lc, le->text);
+    }
+    if (show == 0) {
+        font12_draw_line(GFX_TOP, x + 10, row_y0 + 4, w - 20, COL_TEXT_MUTED, "暂无日志");
+    }
+}
+
 /* ============================================================================
- * Main Screen Top Lower Card (y=112..234, h=122): Selected Entry Detail + Mode Hint + Log
+ * Main Screen Top (400 x 240):
+ *   Header Bar (y=0..24) + Selected Wi-Fi Detail Card (y=30..124) + 6-Line Log Card (y=130..234)
  * ============================================================================ */
 static const UiEntry *selected_entry(const UiMainState *st) {
     if (!st || !st->entries || st->selected < 0 || st->selected >= st->count) return NULL;
@@ -212,23 +317,35 @@ static const UiEntry *selected_entry(const UiMainState *st) {
 }
 
 static void draw_main_top(const UiMainState *st) {
-    draw_top_header_and_slots(st, st ? st->highlight_slot : -1);
+    draw_top_header_bar(st);
 
-    fb_draw_card(GFX_TOP, 10, 112, 380, 122, COL_CARD_BG, COL_CARD_BD);
+    /* Upper Detail Card (x=10, y=30, w=380, h=94) */
+    fb_draw_card(GFX_TOP, 10, 30, 380, 94, COL_CARD_BG,
+                 (st && st->moving) ? COL_AMBER_BD : COL_CARD_BD);
 
     const UiEntry *e = selected_entry(st);
     if (e) {
         const WifiProfile *p = &e->profile;
         bool is_utf8 = profiles_has_non_ascii(p->ssid, p->ssid_len);
 
-        /* Row 1: Source badge + SSID + flags */
-        char src_lbl[20];
-        if (e->slot >= 0) {
+        /* Row 1 (y=36): Source / move-target badge + SSID + right badges */
+        char src_lbl[24];
+        int badge_w = 42;
+        if (st->moving) {
+            badge_w = 56;
+            if (st->selected < WIFI_SLOT_COUNT) {
+                snprintf(src_lbl, sizeof(src_lbl), "移->槽%d", st->selected + 1);
+            } else {
+                snprintf(src_lbl, sizeof(src_lbl), "移->备%d", st->selected + 1);
+            }
+            draw_badge(GFX_TOP, 18, 35, badge_w, 16, COL_AMBER_BG, COL_AMBER_BD,
+                       RGB8(255, 255, 255), src_lbl);
+        } else if (e->slot >= 0) {
             snprintf(src_lbl, sizeof(src_lbl), "槽位%d", e->slot + 1);
-            draw_badge(GFX_TOP, 18, 116, 42, 16, COL_GREEN_BG, COL_GREEN_BD,
+            draw_badge(GFX_TOP, 18, 35, badge_w, 16, COL_GREEN_BG, COL_GREEN_BD,
                        RGB8(255, 255, 255), src_lbl);
         } else {
-            draw_badge(GFX_TOP, 18, 116, 42, 16, RGB8(45, 58, 84), COL_BLUE_BD,
+            draw_badge(GFX_TOP, 18, 35, badge_w, 16, RGB8(45, 58, 84), COL_BLUE_BD,
                        RGB8(255, 255, 255), "备选");
         }
 
@@ -237,80 +354,92 @@ static void draw_main_top(const UiMainState *st) {
         snprintf(blen, sizeof(blen), "%u/32B", (unsigned)p->ssid_len);
         int bw = font12_measure_text(blen);
         rx -= bw;
-        font12_draw_line(GFX_TOP, rx, 118, bw + 2, COL_TEXT_MUTED, blen);
+        font12_draw_line(GFX_TOP, rx, 37, bw + 2, COL_TEXT_MUTED, blen);
 
         if (p->proxy_enable) {
             rx -= 36;
-            draw_badge(GFX_TOP, rx, 116, 32, 15, COL_AMBER_BG, COL_AMBER_BD, RGB8(255, 255, 255), "代理");
+            draw_badge(GFX_TOP, rx, 35, 32, 15, COL_AMBER_BG, COL_AMBER_BD, RGB8(255, 255, 255), "代理");
         }
         rx -= 44;
-        draw_badge(GFX_TOP, rx, 116, 40, 15,
+        draw_badge(GFX_TOP, rx, 35, 40, 15,
                    is_utf8 ? RGB8(14, 116, 144) : RGB8(30, 41, 59),
                    is_utf8 ? RGB8(103, 232, 249) : RGB8(71, 85, 105),
                    RGB8(255, 255, 255), is_utf8 ? "UTF-8" : "ASCII");
 
-        font12_draw_line(GFX_TOP, 66, 118, rx - 72, COL_TEXT_MAIN, (const char *)p->ssid);
+        int ssid_x = 18 + badge_w + 6;
+        font12_draw_line(GFX_TOP, ssid_x, 37, rx - ssid_x - 6, COL_TEXT_MAIN, (const char *)p->ssid);
 
-        /* Row 2: Plaintext Password + Security */
-        char pline[112];
+        /* Row 2 (y=55): Security + Plaintext Password */
+        char pline[128];
         if (p->security == WIFI_SEC_OPEN) {
             snprintf(pline, sizeof(pline), "加密: %s    密码: <开放无密码>",
                      wifi_security_to_string(p->security));
-            font12_draw_line(GFX_TOP, 18, 137, 364, COL_TEXT_INFO, pline);
+            font12_draw_line(GFX_TOP, 18, 55, 364, COL_TEXT_INFO, pline);
         } else {
             snprintf(pline, sizeof(pline), "加密: %s    密码: %s",
                      wifi_security_short_name(p->security),
                      p->password[0] ? p->password : "<空>");
-            font12_draw_line(GFX_TOP, 18, 137, 364, COL_TEXT_WARN, pline);
+            font12_draw_line(GFX_TOP, 18, 55, 364, COL_TEXT_WARN, pline);
         }
 
-        /* Row 3: IP + DNS + Proxy + MTU */
-        char d1[16], ip[16];
-        profiles_format_ipv4(p->dns1, d1);
-        profiles_format_ipv4(p->ip, ip);
+        /* Row 3 (y=73): IP + DNS */
+        char ip_s[16], d1_s[16], d2_s[16];
+        profiles_format_ipv4(p->ip, ip_s);
+        profiles_format_ipv4(p->dns1, d1_s);
+        profiles_format_ipv4(p->dns2, d2_s);
         char nline[144];
-        if (p->proxy_enable) {
-            snprintf(nline, sizeof(nline), "IP:%s | DNS:%s | 代理:%s:%u | MTU:%u",
-                     p->dhcp ? "DHCP" : ip,
-                     p->auto_dns ? "自动" : d1,
-                     p->proxy_host, (unsigned)p->proxy_port,
-                     (unsigned)p->mtu);
+        if (p->auto_dns) {
+            snprintf(nline, sizeof(nline), "IP: %s    DNS: 自动获取",
+                     p->dhcp ? "DHCP 自动" : ip_s);
         } else {
-            snprintf(nline, sizeof(nline), "IP:%s | DNS:%s | 代理:关 | MTU:%u",
-                     p->dhcp ? "DHCP" : ip,
-                     p->auto_dns ? "自动" : d1,
-                     (unsigned)p->mtu);
+            snprintf(nline, sizeof(nline), "IP: %s    DNS: %s / %s",
+                     p->dhcp ? "DHCP" : ip_s, d1_s, d2_s);
         }
-        font12_draw_line(GFX_TOP, 18, 155, 364, COL_TEXT_SUB, nline);
+        font12_draw_line(GFX_TOP, 18, 73, 364, COL_TEXT_SUB, nline);
 
-        /* Row 4: Live Connect Progress Bar OR Mode Hint Bar */
+        /* Row 4 (y=91): Progress bar / Move status / Proxy + MTU (no redundant key legend) */
         if (st->busy_banner && st->busy_banner[0] != '\0') {
-            fb_draw_card(GFX_TOP, 16, 174, 368, 26, RGB8(24, 36, 56), COL_BLUE_BD);
-            font12_draw_line(GFX_TOP, 22, 180, 222, COL_TEXT_WARN, st->busy_banner);
-            fb_draw_progress(GFX_TOP, 248, 181, 130, 12, st->busy_progress,
+            fb_draw_card(GFX_TOP, 16, 90, 368, 26, RGB8(24, 36, 56), COL_BLUE_BD);
+            font12_draw_line(GFX_TOP, 22, 97, 222, COL_TEXT_WARN, st->busy_banner);
+            fb_draw_progress(GFX_TOP, 248, 97, 130, 12, st->busy_progress,
                              RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
         } else if (st->moving) {
-            fb_draw_card(GFX_TOP, 16, 174, 368, 26, RGB8(66, 38, 14), COL_AMBER_BD);
-            font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_WARN,
-                             "移动中: 上/下 循环移动 · A 确认写入 · B 取消还原");
+            fb_draw_card(GFX_TOP, 16, 90, 368, 26, RGB8(66, 38, 14), COL_AMBER_BD);
+            font12_draw_line(GFX_TOP, 24, 97, 352, COL_TEXT_WARN,
+                             "排序预览中 (尚未写入 NAND) · 按 A 确认 · 按 B 取消");
         } else {
-            fb_draw_card(GFX_TOP, 16, 174, 368, 26, RGB8(15, 52, 42), COL_GREEN_BD);
-            font12_draw_line(GFX_TOP, 24, 181, 352, COL_TEXT_OK,
-                             e->slot >= 0 ? "A 编辑 · X 移动排序 · Y 连接此槽位 · SEL 删除"
-                                          : "A 编辑 · X 移动排序 (移入槽位1~3后可连接) · SEL 删除");
+            char mline[144];
+            if (p->proxy_enable) {
+                snprintf(mline, sizeof(mline), "代理: %s:%u%s    MTU: %u",
+                         p->proxy_host, (unsigned)p->proxy_port,
+                         p->proxy_auth ? " (认证)" : "",
+                         (unsigned)p->mtu);
+                font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_WARN, mline);
+            } else if (!p->dhcp) {
+                char sub_s[16], gw_s[16];
+                profiles_format_ipv4(p->subnet, sub_s);
+                profiles_format_ipv4(p->gateway, gw_s);
+                snprintf(mline, sizeof(mline), "掩码: %s  网关: %s  MTU: %u",
+                         sub_s, gw_s, (unsigned)p->mtu);
+                font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_MUTED, mline);
+            } else {
+                snprintf(mline, sizeof(mline), "代理: 关闭    MTU: %u", (unsigned)p->mtu);
+                font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_MUTED, mline);
+            }
         }
     } else {
         if (st && st->busy_banner && st->busy_banner[0] != '\0') {
-            font12_draw_line(GFX_TOP, 22, 144, 356, COL_TEXT_WARN, st->busy_banner);
-            fb_draw_progress(GFX_TOP, 22, 166, 356, 14, st->busy_progress,
+            font12_draw_line(GFX_TOP, 22, 56, 356, COL_TEXT_WARN, st->busy_banner);
+            fb_draw_progress(GFX_TOP, 22, 78, 356, 14, st->busy_progress,
                              RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
         } else {
-            font12_draw_text(GFX_TOP, 22, 136, 356, COL_TEXT_MUTED,
+            font12_draw_text(GFX_TOP, 22, 54, 356, COL_TEXT_MUTED,
                              "暂无 Wi-Fi。\n请点击下屏 [+ 新建 Wi-Fi] 添加第一个网络。");
         }
     }
 
-    draw_top_log_line();
+    /* Lower 6-Line Scrollable Log Card (x=10, y=130, w=380, h=104) */
+    draw_top_log_card(10, 130, 380, 104, LOG_MAIN_LINES);
 }
 
 /* ============================================================================
@@ -506,16 +635,16 @@ bool ui_confirm(const UiMainState *st,
         if (dirty > 0) {
             dirty--;
 
-            /* Top: header + slot cards stay, detail area shows the dialog text */
-            draw_top_header_and_slots(st, st ? st->highlight_slot : -1);
-            fb_draw_card(GFX_TOP, 10, 112, 380, 122, COL_CARD_BG,
+            /* Top: header + dialog card + recent 4 log lines (no stray slot cards) */
+            draw_top_header_bar(st);
+            fb_draw_card(GFX_TOP, 10, 32, 380, 110, COL_CARD_BG,
                          danger ? COL_RED_BD : COL_AMBER_BD);
-            fb_fill_rect(GFX_TOP, 11, 113, 378, 24, danger ? COL_RED_BG : COL_AMBER_BG);
-            font12_draw_centered(GFX_TOP, 11, 113, 378, 24, RGB8(255, 255, 255),
+            fb_fill_rect(GFX_TOP, 11, 33, 378, 24, danger ? COL_RED_BG : COL_AMBER_BG);
+            font12_draw_centered(GFX_TOP, 11, 33, 378, 24, RGB8(255, 255, 255),
                                  title ? title : "请确认操作");
-            if (line1) font12_draw_line(GFX_TOP, 20, 150, 360, COL_TEXT_MAIN, line1);
-            if (line2) font12_draw_line(GFX_TOP, 20, 174, 360, COL_TEXT_SUB, line2);
-            draw_top_log_line();
+            if (line1) font12_draw_line(GFX_TOP, 20, 72, 360, COL_TEXT_MAIN, line1);
+            if (line2) font12_draw_line(GFX_TOP, 20, 96, 360, COL_TEXT_SUB, line2);
+            draw_top_log_card(10, 148, 380, 86, 4);
 
             fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
             fb_draw_card(GFX_BOTTOM, 16, 36, 288, 166, COL_CARD_BG,

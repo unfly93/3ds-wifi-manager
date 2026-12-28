@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include <malloc.h>
 #include <netinet/in.h>
+#include <stdarg.h>
 #include <unistd.h>
 #endif
 
@@ -285,13 +286,28 @@ typedef enum {
     CFG_SVC_S    = 2
 } CfgSvcType;
 
-static Handle     s_cfg_handle  = 0;
-static CfgSvcType s_cfg_type    = CFG_SVC_NONE;
-static bool       s_ac_ready    = false;
-static bool       s_aci_ready   = false;
-static bool       s_soc_ready   = false;
-static u32       *s_soc_buf     = NULL;
-static bool       s_ptm_ready   = false;
+static Handle        s_cfg_handle  = 0;
+static CfgSvcType    s_cfg_type    = CFG_SVC_NONE;
+static bool          s_ac_ready    = false;
+static bool          s_aci_ready   = false;
+static bool          s_soc_ready   = false;
+static u32          *s_soc_buf     = NULL;
+static bool          s_ptm_ready   = false;
+static WifiDiagLogFn s_diag_log    = NULL;
+
+void wifi_cfg_set_logger(WifiDiagLogFn fn) {
+    s_diag_log = fn;
+}
+
+static void diag_log(int level, bool file_only, const char *fmt, ...) {
+    if (!s_diag_log) return;
+    char buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    s_diag_log(level, file_only, buf);
+}
 
 #define SOC_BUFFER_ALIGN 0x1000
 #define SOC_BUFFER_SIZE  0x10000
@@ -340,20 +356,25 @@ static Result aci_remove_network_setting(u32 slot)     { return aci_cmd_u32(0x04
 static Result aci_flush_network_setting(void)          { return aci_cmd_void(0x0404); }
 static Result aci_initialize_network_setting(u32 slot) { return aci_cmd_u32(0x0406, slot); }
 
-/* Optional setter: failure is tolerated (field verified later via cfg:i readback). */
-#define ACI_OPT(expr) do { (void)(expr); } while (0)
-
 static Result aci_sync_profile_to_slot(int slot_idx, const WifiProfile *profile, const u8 pmk[32]) {
-    if (!s_aci_ready || !profile || slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return -1;
+    if (!s_aci_ready || !profile || slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) {
+        diag_log(2, true, "aci_sync skipped: aci_ready=%d slot=%d", (int)s_aci_ready, slot_idx);
+        return -1;
+    }
 
     u32 slot = (u32)slot_idx;
     /* Load existing slot into AC's staging buffer. For an empty slot Load fails, so use
      * ACI:InitializeNetworkSetting whose single parameter is the fixed value 0x1 (3dbrew),
      * NOT the slot number. */
-    Result res = ACI_LoadNetworkSetting(slot);
-    if (R_FAILED(res)) {
-        res = aci_initialize_network_setting(1);
-        if (R_FAILED(res)) return res;
+    Result res_load = ACI_LoadNetworkSetting(slot);
+    Result res_init = 0;
+    if (R_FAILED(res_load)) {
+        res_init = aci_initialize_network_setting(1);
+        if (R_FAILED(res_init)) {
+            diag_log(2, false, "ac:i 槽%d Load=%08lX Init(1)=%08lX",
+                     slot_idx + 1, (unsigned long)res_load, (unsigned long)res_init);
+            return res_init;
+        }
     }
 
     u8 ssid_buf[0x20];
@@ -393,44 +414,88 @@ static Result aci_sync_profile_to_slot(int slot_idx, const WifiProfile *profile,
 
     u16 mtu = (profile->mtu >= 576 && profile->mtu <= 1500) ? profile->mtu : WIFI_DEFAULT_MTU;
 
+    Result res = 0;
     /* ---- Critical fields: any failure aborts so caller falls back to cfg:i raw write ---- */
-    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0410, ssid_buf, sizeof(ssid_buf)))) return res;
-    if (R_FAILED(res = aci_cmd_u32(0x0412, (u32)profile->ssid_len))) return res;
-    if (R_FAILED(res = aci_cmd_u32(0x0414, (u32)profile->security))) return res;
-    if (R_FAILED(res = aci_cmd_u32(0x0448, profile->dhcp ? 1U : 0U))) return res;
-    if (R_FAILED(res = aci_cmd_u32(0x044A, profile->auto_dns ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_set_staticbuf(0x0410, ssid_buf, sizeof(ssid_buf)))) {
+        diag_log(2, false, "ac:i 槽%d SetSSID(0410)失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return res;
+    }
+    if (R_FAILED(res = aci_cmd_u32(0x0412, (u32)profile->ssid_len))) {
+        diag_log(2, false, "ac:i 槽%d SetLen(0412)失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return res;
+    }
+    if (R_FAILED(res = aci_cmd_u32(0x0414, (u32)profile->security))) {
+        diag_log(2, false, "ac:i 槽%d SetSec(0414)失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return res;
+    }
+    if (R_FAILED(res = aci_cmd_u32(0x0448, profile->dhcp ? 1U : 0U))) {
+        diag_log(2, false, "ac:i 槽%d SetDHCP(0448)失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return res;
+    }
+    if (R_FAILED(res = aci_cmd_u32(0x044A, profile->auto_dns ? 1U : 0U))) {
+        diag_log(2, false, "ac:i 槽%d SetAutoDNS(044A)失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return res;
+    }
 
-    /* ---- Secondary fields: tolerate individual IPC errors, readback verification catches them ---- */
-    ACI_OPT(aci_cmd_u32(0x040C, 1)); /* SetNetworkWirelessEnable */
-    ACI_OPT(aci_cmd_u32(0x040E, 1)); /* SetNetworkWirelessEditableEssidSecurity */
-    ACI_OPT(aci_cmd_set_staticbuf(0x0416, pass_buf, sizeof(pass_buf)));
-    ACI_OPT(aci_cmd_set_staticbuf(0x0418, pmk_buf, sizeof(pmk_buf)));
-    ACI_OPT(aci_cmd_set_staticbuf(0x044C, profile->dhcp ? zero4 : profile->ip, 4));
-    ACI_OPT(aci_cmd_set_staticbuf(0x044E, profile->dhcp ? zero4 : profile->gateway, 4));
-    ACI_OPT(aci_cmd_set_staticbuf(0x0450, profile->dhcp ? zero4 : profile->subnet, 4));
-    ACI_OPT(aci_cmd_set_staticbuf(0x0452, profile->auto_dns ? zero4 : profile->dns1, 4));
-    ACI_OPT(aci_cmd_set_staticbuf(0x0454, profile->auto_dns ? zero4 : profile->dns2, 4));
-    ACI_OPT(aci_cmd_u32(0x0456, 0)); /* Reset scanless-connect cached flag */
+    /* ---- Secondary fields: log results to debug.log, readback verification catches mismatches ---- */
+    Result r_en   = aci_cmd_u32(0x040C, 1);
+    Result r_ed   = aci_cmd_u32(0x040E, 1);
+    Result r_pass = aci_cmd_set_staticbuf(0x0416, pass_buf, sizeof(pass_buf));
+    Result r_pmk  = aci_cmd_set_staticbuf(0x0418, pmk_buf, sizeof(pmk_buf));
+    Result r_ip   = aci_cmd_set_staticbuf(0x044C, profile->dhcp ? zero4 : profile->ip, 4);
+    Result r_gw   = aci_cmd_set_staticbuf(0x044E, profile->dhcp ? zero4 : profile->gateway, 4);
+    Result r_mask = aci_cmd_set_staticbuf(0x0450, profile->dhcp ? zero4 : profile->subnet, 4);
+    Result r_d1   = aci_cmd_set_staticbuf(0x0452, profile->auto_dns ? zero4 : profile->dns1, 4);
+    Result r_d2   = aci_cmd_set_staticbuf(0x0454, profile->auto_dns ? zero4 : profile->dns2, 4);
+    Result r_scan = aci_cmd_u32(0x0456, 0);
 
-    ACI_OPT(aci_cmd_u32(0x0460, use_proxy ? 1U : 0U));
-    ACI_OPT(aci_cmd_u32(0x0462, (use_proxy && profile->proxy_auth) ? 1U : 0U));
-    ACI_OPT(aci_cmd_u32(0x0464, use_proxy ? (u32)(profile->proxy_port ? profile->proxy_port : WIFI_DEFAULT_PORT) : 1U));
-    ACI_OPT(aci_cmd_set_staticbuf(0x0466, proxy_host, sizeof(proxy_host)));
-    ACI_OPT(aci_cmd_set_staticbuf(0x0468, proxy_user, sizeof(proxy_user)));
-    ACI_OPT(aci_cmd_set_staticbuf(0x046A, proxy_pass, sizeof(proxy_pass)));
-    ACI_OPT(aci_cmd_u32(0x046E, (u32)mtu));
+    Result r_pe   = aci_cmd_u32(0x0460, use_proxy ? 1U : 0U);
+    Result r_pa   = aci_cmd_u32(0x0462, (use_proxy && profile->proxy_auth) ? 1U : 0U);
+    Result r_pp   = aci_cmd_u32(0x0464, use_proxy ? (u32)(profile->proxy_port ? profile->proxy_port : WIFI_DEFAULT_PORT) : 1U);
+    Result r_ph   = use_proxy ? aci_cmd_set_staticbuf(0x0466, proxy_host, sizeof(proxy_host)) : 0;
+    Result r_pu   = (use_proxy && profile->proxy_auth) ? aci_cmd_set_staticbuf(0x0468, proxy_user, sizeof(proxy_user)) : 0;
+    Result r_pw   = (use_proxy && profile->proxy_auth) ? aci_cmd_set_staticbuf(0x046A, proxy_pass, sizeof(proxy_pass)) : 0;
+    Result r_mtu  = aci_cmd_u32(0x046E, (u32)mtu);
+
+    diag_log(0, true,
+             "aci_sync slot=%d load=%08lX init=%08lX en=%08lX ed=%08lX pass=%08lX pmk=%08lX "
+             "ip=%08lX gw=%08lX mask=%08lX d1=%08lX d2=%08lX scan=%08lX",
+             slot_idx + 1, (unsigned long)res_load, (unsigned long)res_init,
+             (unsigned long)r_en, (unsigned long)r_ed, (unsigned long)r_pass, (unsigned long)r_pmk,
+             (unsigned long)r_ip, (unsigned long)r_gw, (unsigned long)r_mask,
+             (unsigned long)r_d1, (unsigned long)r_d2, (unsigned long)r_scan);
+    diag_log(0, true,
+             "aci_sync slot=%d proxy: en=%08lX auth=%08lX port=%08lX host=%08lX u=%08lX p=%08lX mtu=%08lX",
+             slot_idx + 1, (unsigned long)r_pe, (unsigned long)r_pa, (unsigned long)r_pp,
+             (unsigned long)r_ph, (unsigned long)r_pu, (unsigned long)r_pw, (unsigned long)r_mtu);
 
     /* Commit to AC's live RAM cache and flush to NAND */
-    if (R_FAILED(res = aci_update_network_setting(slot))) return res;
-    if (R_FAILED(res = aci_flush_network_setting())) return res;
+    if (R_FAILED(res = aci_update_network_setting(slot))) {
+        diag_log(2, false, "ac:i 槽%d Update(0402)失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return res;
+    }
+    if (R_FAILED(res = aci_flush_network_setting())) {
+        diag_log(2, false, "ac:i 槽%d Flush(0404)失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return res;
+    }
 
     /* Verify raw UTF-8 SSID bytes survived AC:I without alteration */
     u8 verify_ssid[0x20];
     memset(verify_ssid, 0, sizeof(verify_ssid));
-    if (R_FAILED(ACI_LoadNetworkSetting(slot))) return -20;
-    if (R_FAILED(ACI_GetNetworkWirelessEssidSecuritySsid(verify_ssid))) return -21;
-    if (memcmp(verify_ssid, ssid_buf, sizeof(ssid_buf)) != 0) return -22;
+    if (R_FAILED(res = ACI_LoadNetworkSetting(slot))) {
+        diag_log(2, false, "ac:i 槽%d 校验Load失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return -20;
+    }
+    if (R_FAILED(res = ACI_GetNetworkWirelessEssidSecuritySsid(verify_ssid))) {
+        diag_log(2, false, "ac:i 槽%d 校验GetSSID失败:%08lX", slot_idx + 1, (unsigned long)res);
+        return -21;
+    }
+    if (memcmp(verify_ssid, ssid_buf, sizeof(ssid_buf)) != 0) {
+        diag_log(2, false, "ac:i 槽%d 校验SSID不符(got=%.16s)", slot_idx + 1, (const char *)verify_ssid);
+        return -22;
+    }
 
+    diag_log(0, true, "aci_sync slot=%d OK (ssid=%.32s)", slot_idx + 1, (const char *)profile->ssid);
     return 0;
 }
 
@@ -640,23 +705,33 @@ Result wifi_slot_restore(int slot_idx) {
 }
 
 /* Compare what cfg:i reads back from NAND (after ac:i commit) against the block we built. */
-static bool slot_readback_matches(const WifiSlotBlock *v, const WifiSlotBlock *want, const WifiProfile *profile) {
-    if (!v->primary.is_set) return false;
-    if (v->primary.ssid_len != profile->ssid_len) return false;
-    if (memcmp(v->primary.ssid, profile->ssid, profile->ssid_len) != 0) return false;
-    if (v->primary.security_type != want->primary.security_type) return false;
-    if (memcmp(v->primary.passphrase, want->primary.passphrase, sizeof(v->primary.passphrase)) != 0) return false;
+static bool slot_readback_matches(const WifiSlotBlock *v, const WifiSlotBlock *want,
+                                  const WifiProfile *profile, const char **out_reason) {
+    if (!v->primary.is_set) { *out_reason = "is_set=0"; return false; }
+    if (v->primary.ssid_len != profile->ssid_len) { *out_reason = "ssid_len"; return false; }
+    if (memcmp(v->primary.ssid, profile->ssid, profile->ssid_len) != 0) { *out_reason = "ssid"; return false; }
+    if (v->primary.security_type != want->primary.security_type) { *out_reason = "security"; return false; }
+    if (memcmp(v->primary.passphrase, want->primary.passphrase, sizeof(v->primary.passphrase)) != 0) {
+        *out_reason = "passphrase"; return false;
+    }
     if (wifi_security_is_wpa(profile->security) &&
-        memcmp(v->primary.pmk, want->primary.pmk, sizeof(v->primary.pmk)) != 0) return false;
-    if (v->auto_ip != want->auto_ip || v->auto_dns != want->auto_dns) return false;
+        memcmp(v->primary.pmk, want->primary.pmk, sizeof(v->primary.pmk)) != 0) {
+        *out_reason = "pmk"; return false;
+    }
+    if (v->auto_ip != want->auto_ip || v->auto_dns != want->auto_dns) { *out_reason = "dhcp/autodns"; return false; }
     if (!profile->auto_dns &&
         (memcmp(v->dns_primary, want->dns_primary, 4) != 0 ||
-         memcmp(v->dns_secondary, want->dns_secondary, 4) != 0)) return false;
+         memcmp(v->dns_secondary, want->dns_secondary, 4) != 0)) {
+        *out_reason = "dns"; return false;
+    }
     if (!profile->dhcp &&
         (memcmp(v->ip_addr, want->ip_addr, 4) != 0 ||
          memcmp(v->gateway, want->gateway, 4) != 0 ||
-         memcmp(v->subnet_mask, want->subnet_mask, 4) != 0)) return false;
-    if (v->proxy_enable != want->proxy_enable) return false;
+         memcmp(v->subnet_mask, want->subnet_mask, 4) != 0)) {
+        *out_reason = "static_ip"; return false;
+    }
+    if (v->proxy_enable != want->proxy_enable) { *out_reason = "proxy"; return false; }
+    *out_reason = "ok";
     return true;
 }
 
@@ -682,13 +757,24 @@ Result wifi_slot_apply_and_commit(int slot_idx, const WifiProfile *profile) {
     if (s_aci_ready) {
         Result aci_res = aci_sync_profile_to_slot(slot_idx, profile, slot.primary.pmk);
         if (R_SUCCEEDED(aci_res)) {
-            /* Double-check NAND raw block preserved exact UTF-8 bytes */
+            /* Double-check NAND raw block preserved exact UTF-8 bytes & credentials */
             WifiSlotBlock verify;
-            if (R_SUCCEEDED(wifi_slot_read(slot_idx, &verify)) &&
-                slot_readback_matches(&verify, &slot, profile)) {
+            Result vread = wifi_slot_read(slot_idx, &verify);
+            const char *reason = "read_err";
+            if (R_SUCCEEDED(vread) && slot_readback_matches(&verify, &slot, profile, &reason)) {
+                diag_log(1, false, "槽位%d 已通过 ac:i 同步刷新", slot_idx + 1);
                 return 0;
             }
+            diag_log(2, false, "ac:i 回读不符(%s), 回退 cfg:i 写入", reason);
+            diag_log(2, true, "readback mismatch slot=%d vread=%08lX reason=%s is_set=%u len=%u sec=%u",
+                     slot_idx + 1, (unsigned long)vread, reason,
+                     (unsigned)verify.primary.is_set, (unsigned)verify.primary.ssid_len,
+                     (unsigned)verify.primary.security_type);
+        } else {
+            diag_log(2, false, "ac:i 同步失败(%08lX), 回退 cfg:i", (unsigned long)aci_res);
         }
+    } else {
+        diag_log(2, false, "无 ac:i 权限, 仅写 cfg:i (Luma需重启刷新)");
     }
 
     /* Fallback / UTF-8 guarantee: write our exact 0xC00 raw block via cfg:i */
@@ -820,6 +906,20 @@ static Result acu_close_async_ipc(Handle close_event) {
     return (Result)cmdbuf[1];
 }
 
+static Result acu_get_connect_result_ipc(void) {
+    Handle *ac_handle = acGetSessionHandle();
+    if (!ac_handle || *ac_handle == 0) return -1;
+
+    u32 *cmdbuf = getThreadCommandBuffer();
+    cmdbuf[0] = IPC_MakeHeader(0x0005, 0, 2); /* ACU:GetConnectResult */
+    cmdbuf[1] = IPC_Desc_CurProcessId();
+    cmdbuf[2] = 0;
+
+    Result ret = svcSendSyncRequest(*ac_handle);
+    if (R_FAILED(ret)) return ret;
+    return (Result)cmdbuf[1];
+}
+
 static Result acu_cancel_connect_async_ipc(void) {
     Handle *ac_handle = acGetSessionHandle();
     if (!ac_handle || *ac_handle == 0) return -1;
@@ -840,14 +940,38 @@ Result wifi_net_init(void) {
     }
 
     if (!s_ac_ready) {
-        Result res = acInit();
-        if (R_FAILED(res)) return res;
-        s_ac_ready = true;
+        /* Explicitly test whether "ac:i" can be opened BEFORE acInit() grabs it. */
+        Handle probe_h = 0;
+        Result probe_srv = srvGetServiceHandle(&probe_h, "ac:i");
+        if (R_SUCCEEDED(probe_srv)) {
+            svcCloseHandle(probe_h);
+        }
 
-        /* Probe whether acInit() obtained privileged "ac:i" vs unprivileged "ac:u".
-         * On ac:u, 0x04010040 returns 0xD900182F (OS invalid command). */
-        Result probe = ACI_LoadNetworkSetting(0);
-        s_aci_ready = (probe != (Result)0xD900182F);
+        Result res = acInit();
+        if (R_FAILED(res)) {
+            diag_log(3, false, "acInit 失败: %08lX (ac:i=%08lX)",
+                     (unsigned long)res, (unsigned long)probe_srv);
+            return res;
+        }
+        s_ac_ready  = true;
+        s_aci_ready = R_SUCCEEDED(probe_srv);
+
+        diag_log(s_aci_ready ? 0 : 2, true,
+                 "acInit OK; srvGetServiceHandle(ac:i)=%08lX -> aci_ready=%d",
+                 (unsigned long)probe_srv, (int)s_aci_ready);
+        if (!s_aci_ready) {
+            diag_log(2, false, "ac:i 打开失败(%08lX), 仅用 ac:u", (unsigned long)probe_srv);
+        } else {
+            /* Snapshot what AC's own RAM cache currently sees for slots 1..3 */
+            for (u32 i = 0; i < WIFI_SLOT_COUNT; i++) {
+                char sbuf[33];
+                memset(sbuf, 0, sizeof(sbuf));
+                Result rl = ACI_LoadNetworkSetting(i);
+                Result rg = R_SUCCEEDED(rl) ? ACI_GetNetworkWirelessEssidSecuritySsid(sbuf) : -1;
+                diag_log(0, true, "ac:i startup slot%lu: Load=%08lX GetSSID=%08lX ssid='%s'",
+                         (unsigned long)(i + 1), (unsigned long)rl, (unsigned long)rg, sbuf);
+            }
+        }
     }
 
     if (!s_soc_ready) {
@@ -953,34 +1077,45 @@ Result wifi_net_reconnect_slot(int slot_idx,
     }
 
     u32 cur_status = 0;
-    ACU_GetStatus(&cur_status);
+    Result r_st0 = ACU_GetStatus(&cur_status);
+    diag_log(0, true, "reconnect slot=%d start: GetStatus=%08lX cur_status=%lu",
+             slot_idx + 1, (unsigned long)r_st0, (unsigned long)cur_status);
+
     if (cur_status == 2 || cur_status == 3) {
         if (progress_cb) progress_cb("正在断开旧连接...", 0, cur_status, user_ctx);
 
         Handle close_ev = 0;
+        Result r_close = -1;
         if (R_SUCCEEDED(svcCreateEvent(&close_ev, RESET_ONESHOT))) {
             if (cur_status == 2) {
-                acu_cancel_connect_async_ipc();
+                Result r_can = acu_cancel_connect_async_ipc();
+                diag_log(0, true, "CancelConnectAsync=%08lX", (unsigned long)r_can);
             }
-            if (R_SUCCEEDED(acu_close_async_ipc(close_ev))) {
-                svcWaitSynchronization(close_ev, 3000000000LL);
+            r_close = acu_close_async_ipc(close_ev);
+            diag_log(0, true, "CloseAsync=%08lX", (unsigned long)r_close);
+            if (R_SUCCEEDED(r_close)) {
+                svcWaitSynchronization(close_ev, 2000000000LL);
+                svcSleepThread(250000000LL);
             }
             svcCloseHandle(close_ev);
         }
-        svcSleepThread(300000000LL);
     }
 
     acuConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
 
+    u8 allow_mask = ap_type_for_slot(slot_idx);
     Result res = ACU_CreateDefaultConfig(&cfg);
     if (R_FAILED(res)) {
+        diag_log(3, false, "CreateDefaultConfig 失败:%08lX", (unsigned long)res);
         report->result = res;
         return res;
     }
-    ACU_SetNetworkArea(&cfg, 2);
-    ACU_SetAllowApType(&cfg, ap_type_for_slot(slot_idx));
-    ACU_SetRequestEulaVersion(&cfg);
+    Result r_area = ACU_SetNetworkArea(&cfg, 2);
+    Result r_ap   = ACU_SetAllowApType(&cfg, allow_mask);
+    Result r_eula = ACU_SetRequestEulaVersion(&cfg);
+    diag_log(0, true, "cfg setup: area=%08lX allow(0x%02X)=%08lX eula=%08lX",
+             (unsigned long)r_area, (unsigned)allow_mask, (unsigned long)r_ap, (unsigned long)r_eula);
 
     Handle conn_ev = 0;
     res = svcCreateEvent(&conn_ev, RESET_ONESHOT);
@@ -991,11 +1126,15 @@ Result wifi_net_reconnect_slot(int slot_idx,
 
     u64 start_ms = osGetTime();
     res = ACU_ConnectAsync(&cfg, conn_ev);
+    diag_log(0, true, "ACU_ConnectAsync(slot=%d, mask=0x%02X)=%08lX",
+             slot_idx + 1, (unsigned)allow_mask, (unsigned long)res);
     if (R_FAILED(res)) {
         svcCloseHandle(conn_ev);
         ACU_GetLastErrorCode(&report->last_error);
         ACU_GetLastDetailErrorCode(&report->detail_error);
         report->result = res;
+        diag_log(3, false, "ConnectAsync 失败:%08lX err=%lu/%lu",
+                 (unsigned long)res, (unsigned long)report->last_error, (unsigned long)report->detail_error);
         return res;
     }
 
@@ -1041,6 +1180,8 @@ Result wifi_net_reconnect_slot(int slot_idx,
     }
 
     if (completed) {
+        report->connect_result = acu_get_connect_result_ipc();
+        diag_log(0, true, "conn_ev signaled! GetConnectResult=%08lX", (unsigned long)report->connect_result);
         for (int i = 0; i < 30; i++) {
             u32 st = 0, wifi = 0;
             ACU_GetStatus(&st);
@@ -1050,13 +1191,23 @@ Result wifi_net_reconnect_slot(int slot_idx,
             }
             svcSleepThread(100000000LL);
         }
+    } else {
+        diag_log(2, true, "conn_ev timed out after 25s");
     }
 
+    Result conn_res = report->connect_result;
     wifi_net_query_status(report);
+    report->connect_result = conn_res;
+    ACU_GetLastErrorCode(&report->last_error);
+    ACU_GetLastDetailErrorCode(&report->detail_error);
+
+    diag_log(0, true, "reconnect done: connected=%d ac_st=%lu wifi=%lu ssid='%s' ip=%s conn_res=%08lX err=%lu detail=%lu",
+             (int)report->connected, (unsigned long)report->ac_status, (unsigned long)report->wifi_strength,
+             report->active_ssid, report->ip_str, (unsigned long)report->connect_result,
+             (unsigned long)report->last_error, (unsigned long)report->detail_error);
+
     if (!report->connected) {
-        ACU_GetLastErrorCode(&report->last_error);
-        ACU_GetLastDetailErrorCode(&report->detail_error);
-        report->result = -11;
+        report->result = R_FAILED(report->connect_result) ? report->connect_result : -11;
     } else {
         report->result = 0;
     }

@@ -7,7 +7,8 @@
    - 第 1~3 项实时映射 3DS NAND 的 3 个槽位（`0x00080000` / `0x00080001` / `0x00080002`），第 4 项起保存于 SD 卡 `profiles.json`，无数量上限、无虚假示例模板。
    - **删除自动补位**：删掉任意一项后，后面的项自动前移补位（备选会递补进槽位），仅写入真正发生变化的槽位；删空的末尾槽位自动清空。
    - **启动零侵入**：启动时不改动 NAND；若主机原本是“槽 1 有、槽 2 空、槽 3 有”，列表只显示真实存在的项，直到你第一次移动 / 删除 / 新建 / 复制时才按紧凑规则落位。
-   - **`X` 抓起 → `上/下` 循环移动 → `A` 确认写入 / `B` 取消还原**：移动全程仅为内存预览（上屏槽位卡片实时预览并标注 `[变更]`），确认后才把发生变化的槽位写入 NAND + 系统缓存并保存 SD。
+   - **`X` 抓起 → `上/下` 循环移动 → `A` 确认写入 / `B` 取消还原**：移动全程仅为内存预览（上屏详情卡标注 `移->槽N` / `移->备N` 橙色预览，下屏抓起行高亮），确认后才把发生变化的槽位写入 NAND + 系统缓存并保存 SD。
+   - **精简上屏布局（详情卡 + 6 行实时日志）**：去掉主界面上屏重复的 3 槽位卡片和按键说明条，上半部分展示选中 Wi-Fi 的完整参数（SSID、明文密码、IP/DNS、代理/MTU），下半部分实时显示 6 行彩色运行日志，并同步记录到 SD 卡 `debug.log`。
 2. **直连 `ac:i` 实时刷新系统内存缓存（免重启同步 Luma3DS）**：
    - 写入配置、修改 DNS、清空或恢复槽位时，优先通过 `ac:i`（`Load/InitializeNetworkSetting` → 字段设置 → `UpdateNetworkSetting` → `FlushNetworkSetting`）同步刷新 `ac` 系统模块内存缓存与 NAND，随后自动校验原始 UTF-8 SSID 字节完整性（必要时回退 `cfg:i` 原始 `0xC00` 块直写），实现修改后 **Luma3DS Rosalina 菜单与系统重连立即显示最新 Wi-Fi 名称，无需重启**。
    - 修正 `ACU_SetAllowApType` 槽位掩码（`1 << slot`，与 Luma3DS `sysconfig.c` 一致），确保按 `A` / `Y` 精准直连任意指定槽位。
@@ -68,6 +69,7 @@
 
 - `sdmc:/3ds/wifi-manager/profiles.json`：SD 备选 Wi-Fi 库（UTF-8 JSON，含代理与 MTU 字段）
 - `sdmc:/3ds/wifi-manager/dns_presets.json`：快捷 DNS 预设库
+- `sdmc:/3ds/wifi-manager/debug.log`：运行与 IPC 诊断日志（含 `ac:i` / `cfg:i` / `ACU_ConnectAsync` 返回码，超过 128 KB 自动轮转）
 - `sdmc:/3ds/wifi-manager/slot1_backup.bin` ~ `slot3_backup.bin`：原始 NAND 三槽位 3072 字节安全备份
 
 ---

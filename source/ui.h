@@ -53,10 +53,14 @@ typedef struct {
     float                    busy_progress;
 } UiMainState;
 
+#define WIFI_DEBUG_LOG_PATH "sdmc:/3ds/wifi-manager/debug.log"
+
 typedef void (*UiDnsDispatchFn)(UiDnsOp op, int scope, int preset_idx, void *user_ctx);
 
 void ui_init(bool mcu_ready);
+void ui_log_init_file(void);
 void ui_log(UiLogLevel level, const char *fmt, ...);
+void ui_log_file(UiLogLevel level, const char *fmt, ...);
 
 /* Render one frame to BOTH top & bottom backbuffers and swap. */
 void ui_render_main(const UiMainState *st);

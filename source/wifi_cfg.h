@@ -134,6 +134,7 @@ typedef struct {
     u32    wifi_strength;
     u32    last_error;
     u32    detail_error;
+    Result connect_result;
     Result result;
     char   ip_str[16];
     char   active_ssid[WIFI_MAX_SSID_LEN + 1];
@@ -152,6 +153,10 @@ void        wifi_slot_clear_block(WifiSlotBlock *slot, WifiCrcMode crc_mode);
 bool        wifi_slot_extract_profile(const WifiSlotBlock *slot, WifiProfile *out_profile);
 
 #ifdef __3DS__
+
+/* Diagnostic logger callback (level: 0=INFO, 1=OK, 2=WARN, 3=ERR; file_only=true skips UI ring) */
+typedef void (*WifiDiagLogFn)(int level, bool file_only, const char *msg);
+void wifi_cfg_set_logger(WifiDiagLogFn fn);
 
 /* CFG service (cfg:i with automatic fallback to cfg:s) */
 Result      wifi_cfg_init(void);

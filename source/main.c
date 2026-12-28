@@ -340,7 +340,10 @@ static void run_connect_slot(AppCtx *ctx, int slot_idx) {
     } else if (R_SUCCEEDED(conn_res) && ctx->net.connected) {
         ui_log(UI_LOG_OK, "槽位 %d 连接成功! IP: %s", slot_idx + 1, ctx->net.ip_str);
     } else {
-        ui_log(UI_LOG_ERR, "槽位 %d 连接失败 (0x%08lX)", slot_idx + 1, (unsigned long)ctx->net.last_error);
+        ui_log(UI_LOG_ERR, "槽位 %d 连接失败 res=%08lX err=%lu/%lu",
+               slot_idx + 1, (unsigned long)conn_res,
+               (unsigned long)ctx->net.last_error,
+               (unsigned long)ctx->net.detail_error);
     }
 }
 
@@ -388,7 +391,7 @@ static void action_edit(AppCtx *ctx) {
             return;
         }
         e->profile = draft;
-        ui_log(UI_LOG_OK, "槽位 %d 已保存并同步系统缓存", e->slot + 1);
+        ui_log(UI_LOG_OK, "槽位 %d 已保存", e->slot + 1);
     } else {
         e->profile = draft;
         save_sd_entries(ctx, true);
@@ -615,6 +618,12 @@ static void reset_double_buffering(void) {
     gfxSetDoubleBuffering(GFX_BOTTOM, true);
 }
 
+static void on_wifi_diag_log(int level, bool file_only, const char *msg) {
+    UiLogLevel lvl = (level >= 0 && level <= 3) ? (UiLogLevel)level : UI_LOG_INFO;
+    if (file_only) ui_log_file(lvl, "%s", msg);
+    else           ui_log(lvl, "%s", msg);
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -629,6 +638,11 @@ int main(int argc, char **argv) {
     }
     bool mcu_ok = R_SUCCEEDED(mcuHwcInit());
     ui_init(mcu_ok);
+
+    /* Enable SD debug.log and diagnostic callbacks BEFORE service init so every IPC code is captured */
+    profiles_ensure_dir(WIFI_MANAGER_DIR);
+    ui_log_init_file();
+    wifi_cfg_set_logger(on_wifi_diag_log);
 
     AppCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
@@ -656,7 +670,6 @@ int main(int argc, char **argv) {
     }
 
     /* 3. Auto-backup all 3 original NAND slots on first launch & load live summaries */
-    profiles_ensure_dir(WIFI_MANAGER_DIR);
     if (wifi_cfg_is_ready()) {
         int backed = 0;
         for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
