@@ -1,0 +1,19 @@
+preserve_hierarchy: false
+
+files:
+  - source: /locales/en.json
+    translation: /locales/%locale%.json
+    languages_mapping:
+      locale:
+        zh-CN: zh-CN
+        zh-TW: zh-TW
+        ja: ja
+        fr: fr
+        de: de
+        es-ES: es
+        it: it
+        ko: ko
+        nl: nl
+        pt-PT: pt
+        pt-BR: pt-BR
+        ru: ru

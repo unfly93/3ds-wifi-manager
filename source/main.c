@@ -1,3 +1,4 @@
+#include "app_i18n.h"
 #include "font12.h"
 #include "profiles.h"
 #include "ui.h"
@@ -6,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* ============================================================================
  * Compact unified Wi-Fi list
@@ -184,7 +186,7 @@ static void on_connect_progress(const char *stage, u32 elapsed_ms, u32 ac_status
     ctx->net.ac_status = ac_status;
 
     char banner[80];
-    snprintf(banner, sizeof(banner), "正在连接槽位 %d (%lus) · 按 B 取消",
+    snprintf(banner, sizeof(banner), TR(STR_BANNER_CONNECTING),
              ctx->connecting_slot + 1, (unsigned long)(elapsed_ms / 1000U));
     (void)stage;
 
@@ -210,9 +212,9 @@ static void save_sd_entries(const AppCtx *ctx, bool log_ok) {
     }
     char err[64] = {0};
     if (profiles_save_file(&list, WIFI_PROFILES_PATH, err, sizeof(err))) {
-        if (log_ok) ui_log(UI_LOG_OK, "已保存 %u 条备选配置到 SD 卡", (unsigned)list.count);
+        if (log_ok) ui_log(UI_LOG_OK, TR(STR_LOG_SAVED_SD), (unsigned)list.count);
     } else {
-        ui_log(UI_LOG_ERR, "保存配置失败: %s", err);
+        ui_log(UI_LOG_ERR, TR(STR_LOG_SAVE_FAIL), err);
     }
     profiles_list_free(&list);
 }
@@ -220,9 +222,9 @@ static void save_sd_entries(const AppCtx *ctx, bool log_ok) {
 static void save_dns_with_log(const DnsPresetList *list) {
     char err[64] = {0};
     if (dns_presets_save_file(list, WIFI_DNS_PATH, err, sizeof(err))) {
-        ui_log(UI_LOG_OK, "已保存 %u 条 DNS 预设", (unsigned)list->count);
+        ui_log(UI_LOG_OK, TR(STR_LOG_SAVED_DNS), (unsigned)list->count);
     } else {
-        ui_log(UI_LOG_ERR, "保存 DNS 预设失败: %s", err);
+        ui_log(UI_LOG_ERR, TR(STR_LOG_SAVE_DNS_FAIL), err);
     }
 }
 
@@ -262,7 +264,7 @@ static bool commit_layout(AppCtx *ctx, int *out_written) {
     int n = ctx->ev.count;
 
     if (!wifi_cfg_is_ready()) {
-        ui_log(UI_LOG_ERR, "CFG 服务不可用，无法写入槽位");
+        ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_CFG_UNAVAIL_WRITE));
         return false;
     }
 
@@ -271,7 +273,7 @@ static bool commit_layout(AppCtx *ctx, int *out_written) {
     for (int i = 0; i < WIFI_SLOT_COUNT && i < n; i++) {
         const WifiProfile *p = &ctx->ev.items[i].profile;
         if (slot_differs(ctx, i, p) && wifi_security_is_wpa(p->security) && strlen(p->password) < 8) {
-            ui_log(UI_LOG_ERR, "[%s] 无明文密码(可能为 WPS 配置)，无法移动", (const char *)p->ssid);
+            ui_log(UI_LOG_ERR, TR(STR_LOG_WPS_NO_PASS), (const char *)p->ssid);
             return false;
         }
     }
@@ -283,14 +285,14 @@ static bool commit_layout(AppCtx *ctx, int *out_written) {
             if (!slot_differs(ctx, i, p)) continue;
             Result r = wifi_slot_apply_and_commit(i, p);
             if (R_FAILED(r)) {
-                ui_log(UI_LOG_ERR, "写入槽位 %d 失败: 0x%08lX", i + 1, (unsigned long)r);
+                ui_log(UI_LOG_ERR, TR(STR_LOG_WRITE_SLOT_FAIL), i + 1, (unsigned long)r);
                 return false;
             }
             written++;
         } else if (ctx->slots[i].occupied) {
             Result r = wifi_slot_clear_commit(i);
             if (R_FAILED(r)) {
-                ui_log(UI_LOG_ERR, "清空槽位 %d 失败: 0x%08lX", i + 1, (unsigned long)r);
+                ui_log(UI_LOG_ERR, TR(STR_LOG_CLEAR_SLOT_FAIL), i + 1, (unsigned long)r);
                 return false;
             }
             written++;
@@ -328,7 +330,7 @@ static bool commit_or_revert(AppCtx *ctx, const EntryVec *backup, int backup_sel
 static void run_connect_slot(AppCtx *ctx, int slot_idx) {
     if (slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return;
     if (!ctx->slots[slot_idx].occupied) {
-        ui_log(UI_LOG_WARN, "槽位 %d 为空，无法连接", slot_idx + 1);
+        ui_log(UI_LOG_WARN, TR(STR_LOG_SLOT_EMPTY_CONN), slot_idx + 1);
         return;
     }
 
@@ -336,11 +338,11 @@ static void run_connect_slot(AppCtx *ctx, int slot_idx) {
     ctx->last_draw_ms    = 0;
     Result conn_res = wifi_net_reconnect_slot(slot_idx, &ctx->net, on_connect_progress, ctx);
     if (ctx->net.cancelled) {
-        ui_log(UI_LOG_WARN, "已取消槽位 %d 连接", slot_idx + 1);
+        ui_log(UI_LOG_WARN, TR(STR_LOG_CONN_CANCELLED), slot_idx + 1);
     } else if (R_SUCCEEDED(conn_res) && ctx->net.connected) {
-        ui_log(UI_LOG_OK, "槽位 %d 连接成功! IP: %s", slot_idx + 1, ctx->net.ip_str);
+        ui_log(UI_LOG_OK, TR(STR_LOG_CONN_OK), slot_idx + 1, ctx->net.ip_str);
     } else {
-        ui_log(UI_LOG_ERR, "槽位 %d 连接失败 res=%08lX err=%lu/%lu",
+        ui_log(UI_LOG_ERR, TR(STR_LOG_CONN_FAIL),
                slot_idx + 1, (unsigned long)conn_res,
                (unsigned long)ctx->net.last_error,
                (unsigned long)ctx->net.detail_error);
@@ -350,12 +352,12 @@ static void run_connect_slot(AppCtx *ctx, int slot_idx) {
 /* [Y] connect the highlighted entry if it lives in a NAND slot */
 static void action_connect(AppCtx *ctx) {
     if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
-        ui_log(UI_LOG_WARN, "列表为空，请先新建 Wi-Fi");
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_LIST_EMPTY_ADD));
         return;
     }
     int slot = ctx->ev.items[ctx->selected].slot;
     if (slot < 0) {
-        ui_log(UI_LOG_WARN, "请先按 X 将其移入槽位 1~3 后再连接");
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_MOVE_TO_SLOT_FIRST));
         return;
     }
     run_connect_slot(ctx, slot);
@@ -364,45 +366,45 @@ static void action_connect(AppCtx *ctx) {
 /* [A] edit the highlighted entry (NAND slot -> write back + ac:i; SD backup -> profiles.json) */
 static void action_edit(AppCtx *ctx) {
     if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
-        ui_log(UI_LOG_WARN, "暂无 Wi-Fi 可编辑，请点击 [+ 新建 Wi-Fi]");
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_NO_WIFI_EDIT));
         return;
     }
     UiEntry *e = &ctx->ev.items[ctx->selected];
     WifiProfile draft = e->profile;
 
     char title[48];
-    if (e->slot >= 0) snprintf(title, sizeof(title), "编辑 槽位 %d", e->slot + 1);
-    else              snprintf(title, sizeof(title), "编辑 备选 Wi-Fi");
+    if (e->slot >= 0) snprintf(title, sizeof(title), TR(STR_ED_TITLE_EDIT_SLOT), e->slot + 1);
+    else              snprintf(title, sizeof(title), "%s", TR(STR_ED_TITLE_EDIT_BACKUP));
 
     if (!ui_run_profile_editor(&draft, true, title, &ctx->dns_presets, wifi_cfg_service_name())) {
-        ui_log(UI_LOG_INFO, "已取消编辑");
+        ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_EDIT_CANCELLED));
         return;
     }
 
     if (e->slot >= 0) {
         if (!wifi_cfg_is_ready()) {
-            ui_log(UI_LOG_ERR, "CFG 服务不可用，无法写回槽位");
+            ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_CFG_UNAVAIL_SAVE));
             return;
         }
         Result r = wifi_slot_apply_and_commit(e->slot, &draft);
         wifi_slots_load_all(ctx->slots);
         if (R_FAILED(r)) {
-            ui_log(UI_LOG_ERR, "写回槽位 %d 失败: 0x%08lX", e->slot + 1, (unsigned long)r);
+            ui_log(UI_LOG_ERR, TR(STR_LOG_WRITEBACK_FAIL), e->slot + 1, (unsigned long)r);
             return;
         }
         e->profile = draft;
-        ui_log(UI_LOG_OK, "槽位 %d 已保存", e->slot + 1);
+        ui_log(UI_LOG_OK, TR(STR_LOG_SLOT_SAVED), e->slot + 1);
     } else {
         e->profile = draft;
         save_sd_entries(ctx, true);
     }
 }
 
-/* Touch [+ 新建 Wi-Fi] */
+/* Touch [+ New] */
 static void action_new(AppCtx *ctx) {
     WifiProfile p;
     if (!ui_run_profile_editor(&p, false, NULL, &ctx->dns_presets, wifi_cfg_service_name())) {
-        ui_log(UI_LOG_INFO, "已取消新建 Wi-Fi");
+        ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_NEW_CANCELLED));
         return;
     }
 
@@ -411,28 +413,28 @@ static void action_new(AppCtx *ctx) {
     int backup_sel = ctx->selected;
     if (!ev_copy(&backup, &ctx->ev) || !ev_push(&ctx->ev, &p, -1)) {
         ev_free(&backup);
-        ui_log(UI_LOG_ERR, "内存不足，无法新增配置");
+        ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_OOM_ADD));
         return;
     }
     ctx->selected = ctx->ev.count - 1;
 
-    UiMainState st = make_ui_state(ctx, ctx->ev.count <= WIFI_SLOT_COUNT ? "正在写入槽位并刷新系统缓存..." : NULL, 0.3f);
+    UiMainState st = make_ui_state(ctx, ctx->ev.count <= WIFI_SLOT_COUNT ? TR(STR_BANNER_WRITING_SLOT) : NULL, 0.3f);
     if (ctx->ev.count <= WIFI_SLOT_COUNT) ui_render_main_sync(&st);
 
     if (commit_or_revert(ctx, &backup, backup_sel, NULL)) {
         if (ctx->ev.items[ctx->selected].slot >= 0) {
-            ui_log(UI_LOG_OK, "已新建并写入槽位 %d", ctx->ev.items[ctx->selected].slot + 1);
+            ui_log(UI_LOG_OK, TR(STR_LOG_NEW_IN_SLOT), ctx->ev.items[ctx->selected].slot + 1);
         } else {
-            ui_log(UI_LOG_OK, "已新建备选 Wi-Fi (共 %d 条)", ctx->ev.count);
+            ui_log(UI_LOG_OK, TR(STR_LOG_NEW_IN_SD), ctx->ev.count);
         }
     }
     ev_free(&backup);
 }
 
-/* Touch [复制副本]: clone the highlighted entry to the end of the list */
+/* Touch [Copy]: clone the highlighted entry to the end of the list */
 static void action_copy(AppCtx *ctx) {
     if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
-        ui_log(UI_LOG_WARN, "没有可复制的 Wi-Fi");
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_NO_WIFI_COPY));
         return;
     }
     WifiProfile copy = ctx->ev.items[ctx->selected].profile;
@@ -442,13 +444,13 @@ static void action_copy(AppCtx *ctx) {
     int backup_sel = ctx->selected;
     if (!ev_copy(&backup, &ctx->ev) || !ev_push(&ctx->ev, &copy, -1)) {
         ev_free(&backup);
-        ui_log(UI_LOG_ERR, "内存不足，无法复制");
+        ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_OOM_COPY));
         return;
     }
     ctx->selected = ctx->ev.count - 1;
 
     if (commit_or_revert(ctx, &backup, backup_sel, NULL)) {
-        ui_log(UI_LOG_OK, "已复制 [%s] 到列表末尾 (第 %d 项)", (const char *)copy.ssid, ctx->ev.count);
+        ui_log(UI_LOG_OK, TR(STR_LOG_COPIED_WIFI), (const char *)copy.ssid, ctx->ev.count);
     }
     ev_free(&backup);
 }
@@ -456,22 +458,22 @@ static void action_copy(AppCtx *ctx) {
 /* [SELECT] delete the highlighted entry; later entries move up to fill the gap */
 static void action_delete(AppCtx *ctx) {
     if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
-        ui_log(UI_LOG_WARN, "暂无 Wi-Fi 可删除");
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_NO_WIFI_DEL));
         return;
     }
     const UiEntry *e = &ctx->ev.items[ctx->selected];
 
     char l1[112], l2[112];
     if (e->slot >= 0) {
-        snprintf(l1, sizeof(l1), "是否删除 槽位 %d: %s ？", e->slot + 1, (const char *)e->profile.ssid);
-        snprintf(l2, sizeof(l2), "后续项将自动前移补位 (SD 原始备份仍保留)。");
+        snprintf(l1, sizeof(l1), TR(STR_CONFIRM_DEL_SLOT_L1), e->slot + 1, (const char *)e->profile.ssid);
+        snprintf(l2, sizeof(l2), "%s", TR(STR_CONFIRM_DEL_SLOT_L2));
     } else {
-        snprintf(l1, sizeof(l1), "是否删除备选 %s ？", (const char *)e->profile.ssid);
-        snprintf(l2, sizeof(l2), "删除后将立即更新 SD 卡上的 profiles.json。");
+        snprintf(l1, sizeof(l1), TR(STR_CONFIRM_DEL_SD_L1), (const char *)e->profile.ssid);
+        snprintf(l2, sizeof(l2), "%s", TR(STR_CONFIRM_DEL_SD_L2));
     }
     UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-    if (!ui_confirm(&st, "确认删除 Wi-Fi", l1, l2, true)) {
-        ui_log(UI_LOG_INFO, "已取消删除");
+    if (!ui_confirm(&st, TR(STR_CONFIRM_DEL_WIFI_TITLE), l1, l2, true)) {
+        ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_DEL_CANCELLED));
         return;
     }
 
@@ -480,7 +482,7 @@ static void action_delete(AppCtx *ctx) {
     int backup_sel = ctx->selected;
     if (!ev_copy(&backup, &ctx->ev)) {
         ev_free(&backup);
-        ui_log(UI_LOG_ERR, "内存不足");
+        ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_OOM));
         return;
     }
     char name[WIFI_MAX_SSID_LEN + 1];
@@ -490,7 +492,7 @@ static void action_delete(AppCtx *ctx) {
     clamp_selected(ctx);
 
     if (commit_or_revert(ctx, &backup, backup_sel, NULL)) {
-        ui_log(UI_LOG_OK, "已删除 [%s]", name);
+        ui_log(UI_LOG_OK, TR(STR_LOG_DELETED_WIFI), name);
     }
     ev_free(&backup);
 }
@@ -498,27 +500,27 @@ static void action_delete(AppCtx *ctx) {
 /* [X] grab the highlighted entry (preview only; nothing is written until A) */
 static void action_begin_move(AppCtx *ctx) {
     if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
-        ui_log(UI_LOG_WARN, "暂无 Wi-Fi 可移动");
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_NO_WIFI_MOVE));
         return;
     }
     if (ctx->ev.count < 2) {
-        ui_log(UI_LOG_INFO, "至少需要 2 个 Wi-Fi 才能排序");
+        ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_NEED_TWO_MOVE));
         return;
     }
     if (!ev_copy(&ctx->snap, &ctx->ev)) {
-        ui_log(UI_LOG_ERR, "内存不足，无法进入移动模式");
+        ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_OOM_MOVE));
         return;
     }
     ctx->snap_selected = ctx->selected;
     ctx->moving        = true;
-    ui_log(UI_LOG_INFO, "移动中: 上/下 移动, A 确认写入, B 取消");
+    ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_MOVING_START));
 }
 
 static void action_cancel_move(AppCtx *ctx) {
     ev_copy(&ctx->ev, &ctx->snap);
     ctx->selected = ctx->snap_selected;
     ctx->moving   = false;
-    ui_log(UI_LOG_INFO, "已取消移动，恢复原顺序");
+    ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_MOVE_CANCELLED));
 }
 
 static void action_confirm_move(AppCtx *ctx) {
@@ -529,18 +531,31 @@ static void action_confirm_move(AppCtx *ctx) {
     }
     ctx->moving = false;
     if (same) {
-        ui_log(UI_LOG_INFO, "顺序未变化，无需写入");
+        ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_MOVE_UNCHANGED));
         return;
     }
 
-    UiMainState st = make_ui_state(ctx, "正在写入 NAND 并刷新系统缓存...", 0.3f);
+    UiMainState st = make_ui_state(ctx, TR(STR_BANNER_WRITING_NAND), 0.3f);
     ui_render_main_sync(&st);
 
     int written = 0;
     if (commit_or_revert(ctx, &ctx->snap, ctx->snap_selected, &written)) {
-        ui_log(UI_LOG_OK, "已确认新顺序，更新 %d 个槽位", written);
+        ui_log(UI_LOG_OK, TR(STR_LOG_MOVE_CONFIRMED), written);
     } else {
-        ui_log(UI_LOG_WARN, "写入失败，已还原原顺序");
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_MOVE_FAILED_REVERT));
+    }
+}
+
+static void action_cycle_lang(void) {
+    if (!app_i18n_cycle_next()) return;
+    char label_buf[CTR_I18N_CODE_MAX];
+    const char *pref = app_i18n_current_pref();
+    if (strcasecmp(pref, "auto") == 0) {
+        const char *active_lbl = app_i18n_option_label(ctr_i18n_active_code(), label_buf, sizeof(label_buf));
+        ui_log(UI_LOG_OK, TR(STR_LOG_LANG_CHANGED_AUTO), active_lbl);
+    } else {
+        const char *lbl = app_i18n_option_label(pref, label_buf, sizeof(label_buf));
+        ui_log(UI_LOG_OK, TR(STR_LOG_LANG_CHANGED), lbl);
     }
 }
 
@@ -552,7 +567,7 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
     switch (op) {
         case UI_DNS_APPLY: {
             if (!wifi_cfg_is_ready()) {
-                ui_log(UI_LOG_ERR, "CFG 服务不可用，无法修改 DNS");
+                ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_CFG_UNAVAIL_DNS));
                 return;
             }
             if (preset_idx < 0 || preset_idx >= (int)ctx->dns_presets.count) return;
@@ -564,20 +579,20 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
                 wifi_slots_load_all(ctx->slots);
                 sync_entries_from_slots(ctx);
                 if (R_SUCCEEDED(r)) {
-                    ui_log(UI_LOG_OK, "已将 [%s] 应用到全部 %d 个有效槽位", dp->name, cnt);
+                    ui_log(UI_LOG_OK, TR(STR_LOG_DNS_APPLIED_ALL), dp->name, cnt);
                 } else {
-                    ui_log(UI_LOG_ERR, "应用到全部槽位失败: 0x%08lX", (unsigned long)r);
+                    ui_log(UI_LOG_ERR, TR(STR_LOG_DNS_ALL_FAIL), (unsigned long)r);
                 }
             } else {
                 Result r = wifi_slot_apply_dns_commit(scope, dp);
                 wifi_slots_load_all(ctx->slots);
                 sync_entries_from_slots(ctx);
                 if (R_SUCCEEDED(r)) {
-                    ui_log(UI_LOG_OK, "槽位 %d DNS 已切换为 [%s]", scope + 1, dp->name);
+                    ui_log(UI_LOG_OK, TR(STR_LOG_DNS_APPLIED_ONE), scope + 1, dp->name);
                 } else if (r == -6) {
-                    ui_log(UI_LOG_WARN, "槽位 %d 为空，无法单独修改 DNS", scope + 1);
+                    ui_log(UI_LOG_WARN, TR(STR_LOG_DNS_SLOT_EMPTY), scope + 1);
                 } else {
-                    ui_log(UI_LOG_ERR, "槽位 %d 修改 DNS 失败: 0x%08lX", scope + 1, (unsigned long)r);
+                    ui_log(UI_LOG_ERR, TR(STR_LOG_DNS_ONE_FAIL), scope + 1, (unsigned long)r);
                 }
             }
             break;
@@ -597,14 +612,14 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
         case UI_DNS_DEL: {
             if (preset_idx < 0 || preset_idx >= (int)ctx->dns_presets.count) return;
             if (ctx->dns_presets.count <= 1) {
-                ui_log(UI_LOG_WARN, "至少需保留 1 条 DNS 预设");
+                ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_DNS_KEEP_ONE));
                 return;
             }
             char line1[96];
-            snprintf(line1, sizeof(line1), "是否删除 DNS 预设 \"%s\"？",
+            snprintf(line1, sizeof(line1), TR(STR_CONFIRM_DEL_DNS_L1),
                      ctx->dns_presets.items[preset_idx].name);
             UiMainState st = make_ui_state(ctx, NULL, 0.0f);
-            if (ui_confirm(&st, "确认删除 DNS 预设", line1, "将同步更新 dns_presets.json。", true)) {
+            if (ui_confirm(&st, TR(STR_CONFIRM_DEL_DNS_TITLE), line1, TR(STR_CONFIRM_DEL_DNS_L2), true)) {
                 dns_list_remove(&ctx->dns_presets, (size_t)preset_idx);
                 save_dns_with_log(&ctx->dns_presets);
             }
@@ -639,8 +654,9 @@ int main(int argc, char **argv) {
     bool mcu_ok = R_SUCCEEDED(mcuHwcInit());
     ui_init(mcu_ok);
 
-    /* Enable SD debug.log and diagnostic callbacks BEFORE service init so every IPC code is captured */
+    /* Enable SD debug.log, i18n, and diagnostic callbacks BEFORE service init */
     profiles_ensure_dir(WIFI_MANAGER_DIR);
+    app_i18n_init();
     ui_log_init_file();
     wifi_cfg_set_logger(on_wifi_diag_log);
 
@@ -653,7 +669,7 @@ int main(int argc, char **argv) {
     /* 1. Initialize CFG service (cfg:i with automatic fallback to cfg:s) */
     Result cfg_res = wifi_cfg_init();
     if (R_FAILED(cfg_res)) {
-        ui_log(UI_LOG_ERR, "cfg:i/s 初始化失败: 0x%08lX", (unsigned long)cfg_res);
+        ui_log(UI_LOG_ERR, TR(STR_LOG_CFG_INIT_FAIL), (unsigned long)cfg_res);
     }
 
     /* 2. Initialize AC:I / AC:U / PTM:U / SOC:U networking services */
@@ -661,12 +677,12 @@ int main(int argc, char **argv) {
     if (R_SUCCEEDED(net_res)) {
         wifi_net_query_status(&ctx.net);
         if (wifi_aci_is_ready()) {
-            ui_log(UI_LOG_OK, "服务就绪 (%s + ac:i 实时同步)", wifi_cfg_service_name());
+            ui_log(UI_LOG_OK, TR(STR_LOG_SVC_READY_ACI), wifi_cfg_service_name());
         } else {
-            ui_log(UI_LOG_WARN, "服务就绪 (%s + ac:u，Luma 名称需重启刷新)", wifi_cfg_service_name());
+            ui_log(UI_LOG_WARN, TR(STR_LOG_SVC_READY_ACU), wifi_cfg_service_name());
         }
     } else {
-        ui_log(UI_LOG_WARN, "AC 网络服务初始化失败: 0x%08lX", (unsigned long)net_res);
+        ui_log(UI_LOG_WARN, TR(STR_LOG_AC_INIT_FAIL), (unsigned long)net_res);
     }
 
     /* 3. Auto-backup all 3 original NAND slots on first launch & load live summaries */
@@ -679,7 +695,7 @@ int main(int argc, char **argv) {
             }
         }
         if (backed > 0) {
-            ui_log(UI_LOG_OK, "首次运行已自动备份 %d 个原始槽位", backed);
+            ui_log(UI_LOG_OK, TR(STR_LOG_AUTO_BACKUP), backed);
         }
     }
     wifi_slots_load_all(ctx.slots);
@@ -696,7 +712,7 @@ int main(int argc, char **argv) {
     if (!profiles_file_exists(WIFI_PROFILES_PATH)) {
         profiles_save_file(&sd_list, WIFI_PROFILES_PATH, err, sizeof(err));
     } else if (!profiles_load_file(&sd_list, WIFI_PROFILES_PATH, err, sizeof(err))) {
-        ui_log(UI_LOG_ERR, "加载备选配置失败: %s", err);
+        ui_log(UI_LOG_ERR, TR(STR_LOG_LOAD_SD_FAIL), err);
     }
     for (size_t i = 0; i < sd_list.count; i++) {
         ev_push(&ctx.ev, &sd_list.items[i], -1);
@@ -761,6 +777,10 @@ int main(int argc, char **argv) {
                         dirty = 2;
                         break;
                     }
+                    case UI_ACT_LANG:
+                        action_cycle_lang();
+                        dirty = 2;
+                        break;
                     case UI_ACT_ROW:
                         if (tapped_row >= 0 && tapped_row < count) {
                             ctx.selected = tapped_row;

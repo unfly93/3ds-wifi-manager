@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install CIA tools
         run: |
@@ -26,6 +28,9 @@ jobs:
           unzip -o /tmp/makerom.zip -d /usr/local/bin && chmod +x /usr/local/bin/makerom
           curl -fsSL -o /tmp/bannertool.zip https://github.com/Epicpkmn11/bannertool/releases/download/v1.2.2/bannertool.zip
           unzip -o -j /tmp/bannertool.zip linux-x86_64/bannertool -d /usr/local/bin && chmod +x /usr/local/bin/bannertool
+
+      - name: Validate i18n locales
+        run: make check-i18n
 
       - name: Build .3dsx and .cia
         run: |
@@ -45,6 +50,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: |
             output/3ds-wifi-manager.3dsx

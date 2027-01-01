@@ -19,10 +19,11 @@ typedef enum {
 
 typedef enum {
     UI_ACT_NONE = 0,
-    UI_ACT_NEW  = 1, /* [+ 新建 Wi-Fi] */
-    UI_ACT_COPY = 2, /* [复制副本] */
-    UI_ACT_DNS  = 3, /* [修改 DNS] */
-    UI_ACT_ROW  = 4  /* Tapped a row in the unified list; *out_row_idx holds its index */
+    UI_ACT_NEW  = 1, /* [+ New] */
+    UI_ACT_COPY = 2, /* [Copy] */
+    UI_ACT_DNS  = 3, /* [DNS] */
+    UI_ACT_ROW  = 4, /* Tapped a row in the unified list; *out_row_idx holds its index */
+    UI_ACT_LANG = 5  /* Language switcher button */
 } UiTouchAction;
 
 /* Actions dispatched from the dedicated Quick DNS screen */

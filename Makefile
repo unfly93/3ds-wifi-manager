@@ -13,37 +13,64 @@ APP_AUTHOR := 3ds-homebrew
 
 include $(DEVKITARM)/3ds_rules
 
+CTR_I18N_DIR        := third_party/ctr-i18n
+CTR_I18N_ENABLE_3DS := 1
+CTR_I18N_ENABLE_C2D := 0
+include $(CTR_I18N_DIR)/ctr_i18n.mk
+
+I18N_IDS_H  := $(BUILD)/app_i18n_ids.h
+I18N_DATA_C := $(BUILD)/app_i18n_data.c
+
 LIBCTRU    ?= $(DEVKITPRO)/libctru
 
 ARCH       := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS     := -g -Wall -Wextra -Wno-unused-parameter -O2 -std=gnu11 \
               -mword-relocations -fomit-frame-pointer -ffunction-sections $(ARCH) \
-              -I$(LIBCTRU)/include -I$(SOURCES) -D__3DS__
+              $(CTR_I18N_INCLUDES) -I$(BUILD) -I$(LIBCTRU)/include -I$(SOURCES) -D__3DS__
 LDFLAGS    := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBS       := -L$(LIBCTRU)/lib -lctru -lm
 
-CFILES     := $(wildcard $(SOURCES)/*.c)
-OFILES     := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
+CFILES        := $(wildcard $(SOURCES)/*.c)
+OFILES        := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
+I18N_LIB_OBJS := $(patsubst %.c,$(BUILD)/i18n_%.o,$(notdir $(CTR_I18N_SRCS)))
+I18N_DATA_OBJ := $(BUILD)/app_i18n_data.o
+ALL_OBJS      := $(OFILES) $(I18N_LIB_OBJS) $(I18N_DATA_OBJ)
+
+vpath %.c $(sort $(dir $(CTR_I18N_SRCS)))
 
 ICON_SRC   := $(firstword $(wildcard $(ROMFS)/icon.png icon.png $(LIBCTRU)/default_icon.png))
 RSF_FILE   := app.rsf
 BANNERTOOL := $(shell command -v bannertool 2>/dev/null || find /opt/devkitpro -name bannertool -type f 2>/dev/null | head -n 1)
 MAKEROM    := $(shell command -v makerom 2>/dev/null || find /opt/devkitpro -name makerom -type f 2>/dev/null | head -n 1)
 
-.PHONY: all 3dsx cia clean
+.PHONY: all 3dsx cia check-i18n clean
 
 all: $(OUTPUT)/$(TARGET).3dsx cia
 
 3dsx: $(OUTPUT)/$(TARGET).3dsx
 
-$(BUILD):
-	@mkdir -p $(BUILD) $(OUTPUT)
+$(eval $(call ctr_i18n_codegen,locales,$(I18N_IDS_H),$(I18N_DATA_C),STR_,en zh-CN,g_app_i18n_table))
 
-$(BUILD)/%.o: $(SOURCES)/%.c | $(BUILD)
+check-i18n:
+	$(CTR_I18N_PYTHON) $(CTR_I18N_GEN) --locales-dir locales --check
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+$(OUTPUT):
+	@mkdir -p $(OUTPUT)
+
+$(BUILD)/%.o: $(SOURCES)/%.c $(I18N_IDS_H) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/$(TARGET).elf: $(OFILES)
-	$(CC) $(LDFLAGS) $(OFILES) $(LIBS) -o $@
+$(BUILD)/i18n_%.o: %.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(I18N_DATA_OBJ): $(I18N_DATA_C) | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/$(TARGET).elf: $(ALL_OBJS)
+	$(CC) $(LDFLAGS) $(ALL_OBJS) $(LIBS) -o $@
 
 $(BUILD)/$(TARGET).smdh: | $(BUILD)
 	@if [ -n "$(ICON_SRC)" ] && [ -f "$(ICON_SRC)" ]; then \
@@ -53,7 +80,7 @@ $(BUILD)/$(TARGET).smdh: | $(BUILD)
 		smdhtool --create "$(APP_TITLE)" "$(APP_DESC)" "$(APP_AUTHOR)" "$(BUILD)/fallback_icon.png" $@; \
 	fi
 
-$(OUTPUT)/$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh
+$(OUTPUT)/$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh | $(OUTPUT)
 	@if [ -d "$(ROMFS)" ] && [ -n "$$(ls -A $(ROMFS) 2>/dev/null)" ]; then \
 		3dsxtool $< $@ --smdh=$(BUILD)/$(TARGET).smdh --romfs=$(ROMFS); \
 	else \
@@ -61,7 +88,7 @@ $(OUTPUT)/$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh
 	fi
 	@echo "[OK] Built $@"
 
-cia: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh
+cia: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh | $(OUTPUT)
 ifneq ($(strip $(MAKEROM)),)
 	@BANNER_OPT=""; \
 	if [ -n "$(BANNERTOOL)" ] && [ -f banner.png ]; then \

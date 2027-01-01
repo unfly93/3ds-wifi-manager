@@ -1,4 +1,5 @@
 #include "profiles.h"
+#include "app_i18n.h"
 #include "cJSON.h"
 #include <errno.h>
 #include <stdio.h>
@@ -258,35 +259,35 @@ bool profiles_has_non_ascii(const uint8_t *buf, size_t len) {
 
 bool profiles_validate(const WifiProfile *p, char *err_buf, size_t err_sz) {
     if (!p) {
-        set_err(err_buf, err_sz, "配置对象为空");
+        set_err(err_buf, err_sz, TR(STR_ERR_PROFILE_NULL));
         return false;
     }
     if (p->ssid_len == 0 || p->ssid_len > WIFI_MAX_SSID_LEN) {
-        set_err(err_buf, err_sz, "SSID 必须为 1~32 字节 UTF-8");
+        set_err(err_buf, err_sz, TR(STR_ERR_SSID_LEN));
         return false;
     }
     size_t pass_len = strlen(p->password);
     if (pass_len > WIFI_MAX_PASS_LEN) {
-        set_err(err_buf, err_sz, "密码长度不能超过 64 字节");
+        set_err(err_buf, err_sz, TR(STR_ERR_PASS_LEN));
         return false;
     }
     if (wifi_security_is_wpa(p->security)) {
         if (pass_len < 8) {
-            set_err(err_buf, err_sz, "WPA/WPA2 密码至少需要 8 字节");
+            set_err(err_buf, err_sz, TR(STR_ERR_WPA_MIN_LEN));
             return false;
         }
     } else if (wifi_security_is_wep(p->security)) {
         bool wep_ok = false;
-        const char *wep_msg = "WEP 密钥长度无效";
+        const char *wep_msg = TR(STR_ERR_WEP_INVALID);
         if (p->security == WIFI_SEC_WEP_64) {
             wep_ok  = (pass_len == 5 || pass_len == 10);
-            wep_msg = "WEP-64 密钥需 5 个字符或 10 位十六进制";
+            wep_msg = TR(STR_ERR_WEP64_LEN);
         } else if (p->security == WIFI_SEC_WEP_128) {
             wep_ok  = (pass_len == 13 || pass_len == 26);
-            wep_msg = "WEP-128 密钥需 13 个字符或 26 位十六进制";
+            wep_msg = TR(STR_ERR_WEP128_LEN);
         } else {
             wep_ok  = (pass_len == 16 || pass_len == 32);
-            wep_msg = "WEP-152 密钥需 16 个字符或 32 位十六进制";
+            wep_msg = TR(STR_ERR_WEP152_LEN);
         }
         if (!wep_ok) {
             set_err(err_buf, err_sz, wep_msg);
@@ -297,26 +298,26 @@ bool profiles_validate(const WifiProfile *p, char *err_buf, size_t err_sz) {
         if (profiles_ipv4_is_zero(p->ip) ||
             profiles_ipv4_is_zero(p->subnet) ||
             profiles_ipv4_is_zero(p->gateway)) {
-            set_err(err_buf, err_sz, "静态 IP 必须填写 IP、子网掩码与网关");
+            set_err(err_buf, err_sz, TR(STR_ERR_STATIC_IP_REQ));
             return false;
         }
     }
     if (!p->auto_dns && profiles_ipv4_is_zero(p->dns1)) {
-        set_err(err_buf, err_sz, "手动 DNS 必须填写首选 DNS");
+        set_err(err_buf, err_sz, TR(STR_ERR_MANUAL_DNS_REQ));
         return false;
     }
     if (p->proxy_enable) {
         if (p->proxy_host[0] == '\0') {
-            set_err(err_buf, err_sz, "已开启代理，请填写代理服务器地址");
+            set_err(err_buf, err_sz, TR(STR_ERR_PROXY_HOST_REQ));
             return false;
         }
         if (p->proxy_port == 0) {
-            set_err(err_buf, err_sz, "代理端口必须为 1~65535");
+            set_err(err_buf, err_sz, TR(STR_ERR_PROXY_PORT_RANGE));
             return false;
         }
     }
     if (p->mtu < 576 || p->mtu > 1500) {
-        set_err(err_buf, err_sz, "MTU 必须在 576~1500 之间");
+        set_err(err_buf, err_sz, TR(STR_ERR_MTU_RANGE));
         return false;
     }
     return true;
@@ -369,7 +370,7 @@ static bool write_text_direct(const char *path, const char *text, size_t len,
     FILE *fp = fopen(path, "wb");
     if (!fp) {
         if (err_buf && err_sz > 0) {
-            snprintf(err_buf, err_sz, "打开文件写入失败 (errno=%d)", errno);
+            snprintf(err_buf, err_sz, TR(STR_ERR_OPEN_WRITE_FAIL), errno);
         }
         return false;
     }
@@ -377,7 +378,7 @@ static bool write_text_direct(const char *path, const char *text, size_t len,
     int flush_ok = (fflush(fp) == 0);
     int close_ok = (fclose(fp) == 0);
     if (written != len || !flush_ok || !close_ok) {
-        set_err(err_buf, err_sz, "直接写入 SD 卡不完整");
+        set_err(err_buf, err_sz, TR(STR_ERR_SD_WRITE_INCOMPLETE));
         return false;
     }
     return true;
@@ -432,13 +433,13 @@ static char *read_entire_file(const char *path, char *err_buf, size_t err_sz) {
     }
     if (fseek(fp, 0, SEEK_END) != 0) {
         fclose(fp);
-        set_err(err_buf, err_sz, "读取文件长度失败");
+        set_err(err_buf, err_sz, TR(STR_ERR_READ_SIZE_FAIL));
         return NULL;
     }
     long fsize = ftell(fp);
     if (fsize < 0 || fsize > 4L * 1024L * 1024L) {
         fclose(fp);
-        set_err(err_buf, err_sz, "JSON 文件大小超出限制");
+        set_err(err_buf, err_sz, TR(STR_ERR_JSON_TOO_LARGE));
         return NULL;
     }
     rewind(fp);
@@ -446,7 +447,7 @@ static char *read_entire_file(const char *path, char *err_buf, size_t err_sz) {
     char *buf = (char *)malloc((size_t)fsize + 1);
     if (!buf) {
         fclose(fp);
-        set_err(err_buf, err_sz, "读取 JSON 内存不足");
+        set_err(err_buf, err_sz, TR(STR_ERR_JSON_READ_OOM));
         return NULL;
     }
     size_t nread = fread(buf, 1, (size_t)fsize, fp);
@@ -534,7 +535,7 @@ static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
 bool profiles_save_file(const WifiProfileList *list, const char *path,
                         char *err_buf, size_t err_sz) {
     if (!list || !path) {
-        set_err(err_buf, err_sz, "保存参数无效");
+        set_err(err_buf, err_sz, TR(STR_ERR_SAVE_PARAM_INVALID));
         return false;
     }
 
@@ -543,7 +544,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
     if (!root || !arr) {
         cJSON_Delete(root);
         cJSON_Delete(arr);
-        set_err(err_buf, err_sz, "构建 JSON 内存不足");
+        set_err(err_buf, err_sz, TR(STR_ERR_JSON_BUILD_OOM));
         return false;
     }
     cJSON_AddNumberToObject(root, "version", 3);
@@ -554,7 +555,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
         cJSON *obj = cJSON_CreateObject();
         if (!obj) {
             cJSON_Delete(root);
-            set_err(err_buf, err_sz, "内存不足");
+            set_err(err_buf, err_sz, TR(STR_LOG_OOM));
             return false;
         }
         cJSON_AddStringToObject(obj, "ssid", (const char *)p->ssid);
@@ -598,7 +599,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
     char *text = cJSON_Print(root);
     cJSON_Delete(root);
     if (!text) {
-        set_err(err_buf, err_sz, "序列化 JSON 失败");
+        set_err(err_buf, err_sz, TR(STR_ERR_JSON_SERIALIZE_FAIL));
         return false;
     }
 
@@ -610,7 +611,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
 bool profiles_load_file(WifiProfileList *list, const char *path,
                         char *err_buf, size_t err_sz) {
     if (!list || !path) {
-        set_err(err_buf, err_sz, "读取参数无效");
+        set_err(err_buf, err_sz, TR(STR_ERR_LOAD_PARAM_INVALID));
         return false;
     }
     profiles_list_free(list);
@@ -618,21 +619,21 @@ bool profiles_load_file(WifiProfileList *list, const char *path,
 
     char *buf = read_entire_file(path, err_buf, err_sz);
     if (!buf) {
-        set_err(err_buf, err_sz, "未找到 profiles.json");
+        set_err(err_buf, err_sz, TR(STR_ERR_PROFILES_NOT_FOUND));
         return false;
     }
 
     cJSON *root = cJSON_Parse(buf);
     free(buf);
     if (!root) {
-        set_err(err_buf, err_sz, "profiles.json 语法错误");
+        set_err(err_buf, err_sz, TR(STR_ERR_PROFILES_SYNTAX));
         return false;
     }
 
     const cJSON *arr = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "profiles");
     if (!cJSON_IsArray(arr)) {
         cJSON_Delete(root);
-        set_err(err_buf, err_sz, "缺少 profiles 数组");
+        set_err(err_buf, err_sz, TR(STR_ERR_PROFILES_NO_ARRAY));
         return false;
     }
 
@@ -664,18 +665,18 @@ static void add_builtin_dns(DnsPresetList *list, const char *name,
 }
 
 static void populate_default_dns_presets(DnsPresetList *list) {
-    add_builtin_dns(list, "自动获取 DNS (Auto)", true, NULL, NULL);
+    add_builtin_dns(list, TR(STR_DNS_PRESET_AUTO), true, NULL, NULL);
     add_builtin_dns(list, "Cloudflare DNS", false, "1.1.1.1", "1.0.0.1");
     add_builtin_dns(list, "Google Public DNS", false, "8.8.8.8", "8.8.4.4");
-    add_builtin_dns(list, "阿里公共 DNS", false, "223.5.5.5", "223.6.6.6");
-    add_builtin_dns(list, "腾讯 DNSPod", false, "119.29.29.29", "182.254.116.116");
+    add_builtin_dns(list, TR(STR_DNS_PRESET_ALIYUN), false, "223.5.5.5", "223.6.6.6");
+    add_builtin_dns(list, TR(STR_DNS_PRESET_DNSPOD), false, "119.29.29.29", "182.254.116.116");
     add_builtin_dns(list, "Quad9 DNS", false, "9.9.9.9", "149.112.112.112");
 }
 
 bool dns_presets_save_file(const DnsPresetList *list, const char *path,
                            char *err_buf, size_t err_sz) {
     if (!list || !path) {
-        set_err(err_buf, err_sz, "DNS 保存参数无效");
+        set_err(err_buf, err_sz, TR(STR_ERR_DNS_SAVE_INVALID));
         return false;
     }
 
@@ -735,7 +736,7 @@ bool dns_presets_load_file(DnsPresetList *list, const char *path, bool create_de
     cJSON *root = cJSON_Parse(buf);
     free(buf);
     if (!root) {
-        set_err(err_buf, err_sz, "dns_presets.json 语法错误");
+        set_err(err_buf, err_sz, TR(STR_ERR_DNS_SYNTAX));
         return false;
     }
 

@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "app_i18n.h"
 #include "font12.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -103,7 +104,7 @@ void ui_log_init_file(void) {
 
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
-    fprintf(fp, "\n=== 3DS Wi-Fi Manager v3.2.0 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
+    fprintf(fp, "\n=== 3DS Wi-Fi Manager v3.3.0-beta.1 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
             tm ? (tm->tm_year + 1900) : 0,
             tm ? (tm->tm_mon + 1)     : 0,
             tm ? tm->tm_mday          : 0,
@@ -187,7 +188,7 @@ static void draw_top_header_bar(const UiMainState *st) {
     const char *svc = (st && st->cfg_svc) ? st->cfg_svc : "none";
     bool aci_ok = (st && st->aci_ready);
     bool svc_ok = (aci_ok || strcmp(svc, "none") != 0);
-    const char *badge_txt = aci_ok ? "ac:i" : (svc_ok ? svc : "无权");
+    const char *badge_txt = aci_ok ? "ac:i" : (svc_ok ? svc : TR(STR_BADGE_NO_PERM));
     draw_badge(GFX_TOP, 134, 4, 38, 16,
                aci_ok ? RGB8(22, 101, 52) : (svc_ok ? COL_AMBER_BG : COL_RED_BG),
                aci_ok ? COL_GREEN_BD : (svc_ok ? COL_AMBER_BD : COL_RED_BD),
@@ -202,7 +203,7 @@ static void draw_top_header_bar(const UiMainState *st) {
         snprintf(ip_hdr, sizeof(ip_hdr), "%s", net->ip_str);
         font12_draw_line(GFX_TOP, 196, 6, 114, COL_TEXT_OK, ip_hdr);
     } else {
-        font12_draw_line(GFX_TOP, 196, 6, 114, COL_TEXT_WARN, "离线");
+        font12_draw_line(GFX_TOP, 196, 6, 114, COL_TEXT_WARN, TR(STR_STATUS_OFFLINE));
     }
 
     fb_draw_topbar_status(s_mcu_ready);
@@ -234,11 +235,11 @@ static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot)
 
         char hdr[32];
         if (changed) {
-            snprintf(hdr, sizeof(hdr), "槽位 %d [变更]", i + 1);
+            snprintf(hdr, sizeof(hdr), TR(STR_SLOT_CARD_CHANGED), i + 1);
         } else if (highlight_slot == 3) {
-            snprintf(hdr, sizeof(hdr), "槽位 %d [全选]", i + 1);
+            snprintf(hdr, sizeof(hdr), TR(STR_SLOT_CARD_ALL), i + 1);
         } else {
-            snprintf(hdr, sizeof(hdr), "槽位 %d", i + 1);
+            snprintf(hdr, sizeof(hdr), TR(STR_SLOT_CARD_TITLE), i + 1);
         }
         font12_draw_line(GFX_TOP, x + 5, y + 4, w - 10, RGB8(255, 255, 255), hdr);
 
@@ -248,25 +249,27 @@ static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot)
             char meta[48];
             snprintf(meta, sizeof(meta), "%s · %s",
                      wifi_security_short_name(sp->security),
-                     sp->dhcp ? "DHCP" : "静态");
+                     sp->dhcp ? "DHCP" : TR(STR_VAL_STATIC));
             font12_draw_line(GFX_TOP, x + 6, y + 42, w - 12, COL_TEXT_SUB, meta);
 
             char sub[80];
             if (!sp->auto_dns) {
                 char d1[16];
                 profiles_format_ipv4(sp->dns1, d1);
-                snprintf(sub, sizeof(sub), "DNS:%s%s", d1, sp->proxy_enable ? " 代" : "");
+                snprintf(sub, sizeof(sub), TR(STR_SLOT_CARD_DNS_LINE),
+                         d1, sp->proxy_enable ? TR(STR_SLOT_CARD_PROXY_MARK) : "");
                 font12_draw_line(GFX_TOP, x + 6, y + 58, w - 12, RGB8(103, 232, 249), sub);
             } else if (sp->proxy_enable) {
-                snprintf(sub, sizeof(sub), "代理:%s:%u", sp->proxy_host, (unsigned)sp->proxy_port);
+                snprintf(sub, sizeof(sub), TR(STR_SLOT_CARD_PROXY_LINE),
+                         sp->proxy_host, (unsigned)sp->proxy_port);
                 font12_draw_line(GFX_TOP, x + 6, y + 58, w - 12, COL_TEXT_WARN, sub);
             } else {
-                snprintf(sub, sizeof(sub), "DNS:自动  MTU:%u", (unsigned)sp->mtu);
+                snprintf(sub, sizeof(sub), TR(STR_SLOT_CARD_AUTO_MTU), (unsigned)sp->mtu);
                 font12_draw_line(GFX_TOP, x + 6, y + 58, w - 12, COL_TEXT_MUTED, sub);
             }
         } else {
-            font12_draw_line(GFX_TOP, x + 6, y + 31, w - 12, COL_TEXT_MUTED, "<空槽位>");
-            font12_draw_line(GFX_TOP, x + 6, y + 50, w - 12, RGB8(100, 116, 139), "新建或移入后写入");
+            font12_draw_line(GFX_TOP, x + 6, y + 31, w - 12, COL_TEXT_MUTED, TR(STR_SLOT_CARD_EMPTY));
+            font12_draw_line(GFX_TOP, x + 6, y + 50, w - 12, RGB8(100, 116, 139), TR(STR_SLOT_CARD_EMPTY_HINT));
         }
     }
 }
@@ -285,9 +288,9 @@ static void draw_top_log_line(void) {
 static void draw_top_log_card(int x, int y, int w, int h, int max_lines) {
     fb_draw_card(GFX_TOP, x, y, w, h, COL_CARD_BG, COL_CARD_BD);
     fb_fill_rect(GFX_TOP, x + 1, y + 1, w - 2, 16, RGB8(30, 38, 54));
-    font12_draw_line(GFX_TOP, x + 8, y + 3, 120, COL_TEXT_INFO, "运行日志");
+    font12_draw_line(GFX_TOP, x + 8, y + 3, 140, COL_TEXT_INFO, TR(STR_LOG_CARD_TITLE));
 
-    const char *file_tag = s_log_file_ok ? "已记录 debug.log" : "仅屏幕日志";
+    const char *file_tag = s_log_file_ok ? TR(STR_LOG_TAG_FILE_OK) : TR(STR_LOG_TAG_SCREEN_ONLY);
     int fw = font12_measure_text(file_tag);
     font12_draw_line(GFX_TOP, x + w - fw - 8, y + 3, fw + 4,
                      s_log_file_ok ? COL_TEXT_MUTED : COL_TEXT_WARN, file_tag);
@@ -303,7 +306,7 @@ static void draw_top_log_card(int x, int y, int w, int h, int max_lines) {
         font12_draw_line(GFX_TOP, x + 16, ry, w - 24, lc, le->text);
     }
     if (show == 0) {
-        font12_draw_line(GFX_TOP, x + 10, row_y0 + 4, w - 20, COL_TEXT_MUTED, "暂无日志");
+        font12_draw_line(GFX_TOP, x + 10, row_y0 + 4, w - 20, COL_TEXT_MUTED, TR(STR_LOG_EMPTY));
     }
 }
 
@@ -330,23 +333,23 @@ static void draw_main_top(const UiMainState *st) {
 
         /* Row 1 (y=36): Source / move-target badge + SSID + right badges */
         char src_lbl[24];
-        int badge_w = 42;
+        int badge_w = 48;
         if (st->moving) {
             badge_w = 56;
             if (st->selected < WIFI_SLOT_COUNT) {
-                snprintf(src_lbl, sizeof(src_lbl), "移->槽%d", st->selected + 1);
+                snprintf(src_lbl, sizeof(src_lbl), TR(STR_BADGE_MOVE_SLOT), st->selected + 1);
             } else {
-                snprintf(src_lbl, sizeof(src_lbl), "移->备%d", st->selected + 1);
+                snprintf(src_lbl, sizeof(src_lbl), TR(STR_BADGE_MOVE_SD), st->selected + 1);
             }
             draw_badge(GFX_TOP, 18, 35, badge_w, 16, COL_AMBER_BG, COL_AMBER_BD,
                        RGB8(255, 255, 255), src_lbl);
         } else if (e->slot >= 0) {
-            snprintf(src_lbl, sizeof(src_lbl), "槽位%d", e->slot + 1);
+            snprintf(src_lbl, sizeof(src_lbl), TR(STR_BADGE_SLOT_DETAIL), e->slot + 1);
             draw_badge(GFX_TOP, 18, 35, badge_w, 16, COL_GREEN_BG, COL_GREEN_BD,
                        RGB8(255, 255, 255), src_lbl);
         } else {
             draw_badge(GFX_TOP, 18, 35, badge_w, 16, RGB8(45, 58, 84), COL_BLUE_BD,
-                       RGB8(255, 255, 255), "备选");
+                       RGB8(255, 255, 255), TR(STR_BADGE_SD_BACKUP));
         }
 
         int rx = 382;
@@ -357,8 +360,9 @@ static void draw_main_top(const UiMainState *st) {
         font12_draw_line(GFX_TOP, rx, 37, bw + 2, COL_TEXT_MUTED, blen);
 
         if (p->proxy_enable) {
-            rx -= 36;
-            draw_badge(GFX_TOP, rx, 35, 32, 15, COL_AMBER_BG, COL_AMBER_BD, RGB8(255, 255, 255), "代理");
+            rx -= 44;
+            draw_badge(GFX_TOP, rx, 35, 40, 15, COL_AMBER_BG, COL_AMBER_BD,
+                       RGB8(255, 255, 255), TR(STR_BADGE_PROXY));
         }
         rx -= 44;
         draw_badge(GFX_TOP, rx, 35, 40, 15,
@@ -372,13 +376,13 @@ static void draw_main_top(const UiMainState *st) {
         /* Row 2 (y=55): Security + Plaintext Password */
         char pline[128];
         if (p->security == WIFI_SEC_OPEN) {
-            snprintf(pline, sizeof(pline), "加密: %s    密码: <开放无密码>",
+            snprintf(pline, sizeof(pline), TR(STR_DETAIL_SEC_OPEN),
                      wifi_security_to_string(p->security));
             font12_draw_line(GFX_TOP, 18, 55, 364, COL_TEXT_INFO, pline);
         } else {
-            snprintf(pline, sizeof(pline), "加密: %s    密码: %s",
+            snprintf(pline, sizeof(pline), TR(STR_DETAIL_SEC_PASS),
                      wifi_security_short_name(p->security),
-                     p->password[0] ? p->password : "<空>");
+                     p->password[0] ? p->password : TR(STR_VAL_EMPTY));
             font12_draw_line(GFX_TOP, 18, 55, 364, COL_TEXT_WARN, pline);
         }
 
@@ -389,10 +393,10 @@ static void draw_main_top(const UiMainState *st) {
         profiles_format_ipv4(p->dns2, d2_s);
         char nline[144];
         if (p->auto_dns) {
-            snprintf(nline, sizeof(nline), "IP: %s    DNS: 自动获取",
-                     p->dhcp ? "DHCP 自动" : ip_s);
+            snprintf(nline, sizeof(nline), TR(STR_DETAIL_IP_AUTO_DNS),
+                     p->dhcp ? TR(STR_VAL_DHCP_AUTO) : ip_s);
         } else {
-            snprintf(nline, sizeof(nline), "IP: %s    DNS: %s / %s",
+            snprintf(nline, sizeof(nline), TR(STR_DETAIL_IP_MANUAL_DNS),
                      p->dhcp ? "DHCP" : ip_s, d1_s, d2_s);
         }
         font12_draw_line(GFX_TOP, 18, 73, 364, COL_TEXT_SUB, nline);
@@ -405,25 +409,24 @@ static void draw_main_top(const UiMainState *st) {
                              RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
         } else if (st->moving) {
             fb_draw_card(GFX_TOP, 16, 90, 368, 26, RGB8(66, 38, 14), COL_AMBER_BD);
-            font12_draw_line(GFX_TOP, 24, 97, 352, COL_TEXT_WARN,
-                             "排序预览中 (尚未写入 NAND) · 按 A 确认 · 按 B 取消");
+            font12_draw_line(GFX_TOP, 24, 97, 352, COL_TEXT_WARN, TR(STR_DETAIL_MOVING_HINT));
         } else {
             char mline[144];
             if (p->proxy_enable) {
-                snprintf(mline, sizeof(mline), "代理: %s:%u%s    MTU: %u",
+                snprintf(mline, sizeof(mline), TR(STR_DETAIL_PROXY_ON),
                          p->proxy_host, (unsigned)p->proxy_port,
-                         p->proxy_auth ? " (认证)" : "",
+                         p->proxy_auth ? TR(STR_DETAIL_PROXY_AUTH_TAG) : "",
                          (unsigned)p->mtu);
                 font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_WARN, mline);
             } else if (!p->dhcp) {
                 char sub_s[16], gw_s[16];
                 profiles_format_ipv4(p->subnet, sub_s);
                 profiles_format_ipv4(p->gateway, gw_s);
-                snprintf(mline, sizeof(mline), "掩码: %s  网关: %s  MTU: %u",
+                snprintf(mline, sizeof(mline), TR(STR_DETAIL_STATIC_NET),
                          sub_s, gw_s, (unsigned)p->mtu);
                 font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_MUTED, mline);
             } else {
-                snprintf(mline, sizeof(mline), "代理: 关闭    MTU: %u", (unsigned)p->mtu);
+                snprintf(mline, sizeof(mline), TR(STR_DETAIL_PROXY_OFF), (unsigned)p->mtu);
                 font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_MUTED, mline);
             }
         }
@@ -433,8 +436,7 @@ static void draw_main_top(const UiMainState *st) {
             fb_draw_progress(GFX_TOP, 22, 78, 356, 14, st->busy_progress,
                              RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
         } else {
-            font12_draw_text(GFX_TOP, 22, 54, 356, COL_TEXT_MUTED,
-                             "暂无 Wi-Fi。\n请点击下屏 [+ 新建 Wi-Fi] 添加第一个网络。");
+            font12_draw_text(GFX_TOP, 22, 54, 356, COL_TEXT_MUTED, TR(STR_MAIN_EMPTY_TOP));
         }
     }
 
@@ -460,8 +462,7 @@ static void draw_main_bottom(const UiMainState *st) {
     if (total > 0 && sel >= total) sel = total - 1;
 
     if (total == 0) {
-        font12_draw_centered(GFX_BOTTOM, 12, 20, 296, 148, COL_TEXT_MUTED,
-                             "暂无 Wi-Fi · 请点击下方 [+ 新建 Wi-Fi]");
+        font12_draw_centered(GFX_BOTTOM, 12, 20, 296, 148, COL_TEXT_MUTED, TR(STR_MAIN_EMPTY_BOT));
     } else {
         int start = calc_scroll_start(sel, total, MAIN_LIST_ROWS);
         bool has_scroll = (total > MAIN_LIST_ROWS);
@@ -491,14 +492,14 @@ static void draw_main_bottom(const UiMainState *st) {
 
             char tag[24];
             if (e->slot >= 0) {
-                snprintf(tag, sizeof(tag), "槽%d", e->slot + 1);
-                draw_badge(GFX_BOTTOM, 17, y + 3, 30, 16,
+                snprintf(tag, sizeof(tag), TR(STR_BADGE_SLOT_ROW), e->slot + 1);
+                draw_badge(GFX_BOTTOM, 17, y + 3, 32, 16,
                            is_sel ? COL_GREEN_BG : RGB8(30, 64, 120),
                            is_sel ? COL_GREEN_BD : COL_BLUE_BD,
                            RGB8(255, 255, 255), tag);
             } else {
-                snprintf(tag, sizeof(tag), "备%d", idx + 1);
-                draw_badge(GFX_BOTTOM, 17, y + 3, 30, 16,
+                snprintf(tag, sizeof(tag), TR(STR_BADGE_SD_ROW), idx + 1);
+                draw_badge(GFX_BOTTOM, 17, y + 3, 32, 16,
                            RGB8(42, 48, 66), RGB8(82, 96, 124),
                            COL_TEXT_SUB, tag);
             }
@@ -524,11 +525,11 @@ static void draw_main_bottom(const UiMainState *st) {
                 int p_w = 18;
                 int p_x = tx_limit - p_w;
                 draw_badge(GFX_BOTTOM, p_x, y + 3, p_w, 16,
-                           COL_AMBER_BG, COL_AMBER_BD, RGB8(255, 255, 255), "代");
+                           COL_AMBER_BG, COL_AMBER_BD, RGB8(255, 255, 255), TR(STR_BADGE_PROXY_SHORT));
                 tx_limit = p_x - 4;
             }
 
-            font12_draw_line(GFX_BOTTOM, 52, y + 5, tx_limit - 52,
+            font12_draw_line(GFX_BOTTOM, 54, y + 5, tx_limit - 54,
                              is_sel ? RGB8(255, 255, 255) : COL_TEXT_MAIN,
                              (const char *)p->ssid);
         }
@@ -543,27 +544,33 @@ static void draw_main_bottom(const UiMainState *st) {
         }
     }
 
-    /* 2. Three Dedicated Touch Buttons (y=186..214, dimmed while moving) */
+    /* 2. Four Dedicated Touch Buttons (y=186..214, dimmed while moving) */
     u32 dim_bg = RGB8(30, 34, 46), dim_bd = RGB8(52, 60, 78);
-    fb_draw_card(GFX_BOTTOM, 8, 186, 98, 28,
+    fb_draw_card(GFX_BOTTOM, 8, 186, 78, 28,
                  moving ? dim_bg : COL_BLUE_BG, moving ? dim_bd : COL_BLUE_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 186, 98, 28,
-                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), "+ 新建 Wi-Fi");
+    font12_draw_centered(GFX_BOTTOM, 8, 186, 78, 28,
+                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), TR(STR_BTN_NEW_WIFI));
 
-    fb_draw_card(GFX_BOTTOM, 111, 186, 98, 28,
+    fb_draw_card(GFX_BOTTOM, 90, 186, 72, 28,
                  moving ? dim_bg : COL_PURPLE_BG, moving ? dim_bd : COL_PURPLE_BD);
-    font12_draw_centered(GFX_BOTTOM, 111, 186, 98, 28,
-                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), "复制副本");
+    font12_draw_centered(GFX_BOTTOM, 90, 186, 72, 28,
+                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), TR(STR_BTN_COPY_WIFI));
 
-    fb_draw_card(GFX_BOTTOM, 214, 186, 98, 28,
+    fb_draw_card(GFX_BOTTOM, 166, 186, 72, 28,
                  moving ? dim_bg : COL_TEAL_BG, moving ? dim_bd : COL_TEAL_BD);
-    font12_draw_centered(GFX_BOTTOM, 214, 186, 98, 28,
-                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), "修改 DNS");
+    font12_draw_centered(GFX_BOTTOM, 166, 186, 72, 28,
+                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), TR(STR_BTN_EDIT_DNS));
+
+    char lang_buf[CTR_I18N_CODE_MAX];
+    const char *lang_lbl = app_i18n_button_label(lang_buf, sizeof(lang_buf));
+    fb_draw_card(GFX_BOTTOM, 242, 186, 70, 28,
+                 moving ? dim_bg : COL_BTN_BG, moving ? dim_bd : COL_BLUE_BD);
+    font12_draw_centered(GFX_BOTTOM, 242, 186, 70, 28,
+                         moving ? COL_TEXT_MUTED : COL_TEXT_MAIN, lang_lbl);
 
     /* 3. Single Clean Physical Key Legend */
     font12_draw_centered(GFX_BOTTOM, 2, 220, 316, 16, moving ? COL_TEXT_WARN : COL_TEXT_MUTED,
-                         moving ? "上/下:移动  A:确认写入  B:取消还原"
-                                : "A:编辑 X:移动 Y:连接 SEL:删除 L/R:翻页");
+                         moving ? TR(STR_LEGEND_MOVING) : TR(STR_LEGEND_MAIN));
 }
 
 void ui_render_main(const UiMainState *st) {
@@ -597,11 +604,12 @@ UiTouchAction ui_hit_test_main(int tx, int ty, int count, int selected, int *out
         }
     }
 
-    /* Three dedicated touch buttons (y=186..214) */
+    /* Four dedicated touch buttons (y=186..214) */
     if (ty >= 186 && ty <= 214) {
-        if (tx >= 8   && tx <= 106) return UI_ACT_NEW;
-        if (tx >= 111 && tx <= 209) return UI_ACT_COPY;
-        if (tx >= 214 && tx <= 312) return UI_ACT_DNS;
+        if (tx >= 8   && tx <= 86)  return UI_ACT_NEW;
+        if (tx >= 90  && tx <= 162) return UI_ACT_COPY;
+        if (tx >= 166 && tx <= 238) return UI_ACT_DNS;
+        if (tx >= 242 && tx <= 312) return UI_ACT_LANG;
     }
 
     return UI_ACT_NONE;
@@ -641,7 +649,7 @@ bool ui_confirm(const UiMainState *st,
                          danger ? COL_RED_BD : COL_AMBER_BD);
             fb_fill_rect(GFX_TOP, 11, 33, 378, 24, danger ? COL_RED_BG : COL_AMBER_BG);
             font12_draw_centered(GFX_TOP, 11, 33, 378, 24, RGB8(255, 255, 255),
-                                 title ? title : "请确认操作");
+                                 title ? title : TR(STR_CONFIRM_DEFAULT_TITLE));
             if (line1) font12_draw_line(GFX_TOP, 20, 72, 360, COL_TEXT_MAIN, line1);
             if (line2) font12_draw_line(GFX_TOP, 20, 96, 360, COL_TEXT_SUB, line2);
             draw_top_log_card(10, 148, 380, 86, 4);
@@ -652,7 +660,7 @@ bool ui_confirm(const UiMainState *st,
             fb_fill_rect(GFX_BOTTOM, 17, 37, 286, 26,
                          danger ? COL_RED_BG : COL_AMBER_BG);
             font12_draw_centered(GFX_BOTTOM, 17, 37, 286, 26,
-                                 RGB8(255, 255, 255), title ? title : "请确认操作");
+                                 RGB8(255, 255, 255), title ? title : TR(STR_CONFIRM_DEFAULT_TITLE));
 
             if (line1) font12_draw_line(GFX_BOTTOM, 26, 78, 268, COL_TEXT_MAIN, line1);
             if (line2) font12_draw_line(GFX_BOTTOM, 26, 100, 268, COL_TEXT_SUB, line2);
@@ -660,10 +668,10 @@ bool ui_confirm(const UiMainState *st,
             fb_draw_card(GFX_BOTTOM, 28, 148, 124, 34,
                          danger ? COL_RED_BG : COL_GREEN_BG,
                          danger ? COL_RED_BD : COL_GREEN_BD);
-            font12_draw_centered(GFX_BOTTOM, 28, 148, 124, 34, RGB8(255, 255, 255), "[A] 确认");
+            font12_draw_centered(GFX_BOTTOM, 28, 148, 124, 34, RGB8(255, 255, 255), TR(STR_BTN_CONFIRM_A));
 
             fb_draw_card(GFX_BOTTOM, 168, 148, 124, 34, COL_BTN_BG, COL_BTN_BD);
-            font12_draw_centered(GFX_BOTTOM, 168, 148, 124, 34, COL_TEXT_MAIN, "[B] 取消");
+            font12_draw_centered(GFX_BOTTOM, 168, 148, 124, 34, COL_TEXT_MAIN, TR(STR_BTN_CANCEL_B));
 
             gfxFlushBuffers();
             gfxSwapBuffers();
@@ -723,7 +731,7 @@ static bool prompt_swkbd_utf8(const char *hint,
 
     size_t len = strlen(raw_utf8);
     if (len >= out_buf_size) {
-        snprintf(s_kbd_err, sizeof(s_kbd_err), "输入 %u 字节，超过此项上限 %u 字节 (中文 1 字 = 3 字节)",
+        snprintf(s_kbd_err, sizeof(s_kbd_err), TR(STR_KBD_ERR_TOO_LONG),
                  (unsigned)len, (unsigned)(out_buf_size - 1));
         return false;
     }
@@ -744,7 +752,7 @@ static void edit_ipv4_field(const char *hint, uint8_t ip[4], char *err_msg, size
         memcpy(ip, parsed, 4);
         if (err_msg && err_sz > 0) err_msg[0] = '\0';
     } else if (err_msg && err_sz > 0) {
-        snprintf(err_msg, err_sz, "IPv4 地址格式无效 (示例: 192.168.1.50)");
+        snprintf(err_msg, err_sz, "%s", TR(STR_ERR_IPV4_INVALID));
     }
 }
 
@@ -753,24 +761,24 @@ bool ui_prompt_new_dns_preset(const UiMainState *st, DnsPreset *out_preset) {
     memset(out_preset, 0, sizeof(*out_preset));
 
     char name[DNS_MAX_NAME_LEN + 1] = {0};
-    if (!prompt_swkbd_utf8("输入 DNS 预设名称 (如 Pretendo / 自建DNS)", "",
+    if (!prompt_swkbd_utf8(TR(STR_KBD_HINT_DNS_NAME), "",
                            name, sizeof(name), DNS_MAX_NAME_LEN, false) || name[0] == '\0') {
         flush_kbd_err_to_log();
         return false;
     }
 
     char d1_str[32] = {0};
-    if (!prompt_swkbd_utf8("输入首选 DNS (如 1.1.1.1)", "",
+    if (!prompt_swkbd_utf8(TR(STR_KBD_HINT_DNS1), "",
                            d1_str, sizeof(d1_str), 15, true)) {
         return false;
     }
     if (!profiles_parse_ipv4(d1_str, out_preset->dns1) || profiles_ipv4_is_zero(out_preset->dns1)) {
-        ui_log(UI_LOG_ERR, "首选 DNS 格式无效");
+        ui_log(UI_LOG_ERR, "%s", TR(STR_ERR_DNS1_INVALID));
         return false;
     }
 
     char d2_str[32] = {0};
-    if (prompt_swkbd_utf8("输入备用 DNS (留空默认 1.1.1.1)", "1.1.1.1",
+    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_DNS2), "1.1.1.1",
                           d2_str, sizeof(d2_str), 15, true) && d2_str[0] != '\0') {
         if (!profiles_parse_ipv4(d2_str, out_preset->dns2)) {
             profiles_parse_ipv4("1.1.1.1", out_preset->dns2);
@@ -786,8 +794,8 @@ bool ui_prompt_new_dns_preset(const UiMainState *st, DnsPreset *out_preset) {
 }
 
 /* ============================================================================
- * Dedicated Quick DNS Switcher Screen (opened from [修改 DNS] button)
- * Scope (槽1/槽2/槽3/全部) is chosen with Left/Right and shown on the top-screen slot cards.
+ * Dedicated Quick DNS Switcher Screen (opened from [DNS] button)
+ * Scope (Slot 1/2/3/All) is chosen with Left/Right and shown on the top-screen slot cards.
  * ============================================================================ */
 static void draw_dns_screens(const UiMainState *st,
                              int dns_scope,
@@ -796,29 +804,28 @@ static void draw_dns_screens(const UiMainState *st,
     draw_top_header_and_slots(st, dns_scope);
 
     fb_draw_card(GFX_TOP, 10, 112, 380, 122, COL_CARD_BG, COL_CARD_BD);
-    font12_draw_line(GFX_TOP, 18, 120, 364, COL_TEXT_INFO,
-                     "修改 DNS (就地修改 NAND 与系统缓存，保留 SSID / 密码 / IP / 代理)");
+    font12_draw_line(GFX_TOP, 18, 120, 364, COL_TEXT_INFO, TR(STR_DNS_HEADER_NOTE));
 
     if (dns_presets && dns_presets->count > 0 && dns_cursor >= 0 && dns_cursor < (int)dns_presets->count) {
         const DnsPreset *dp = &dns_presets->items[dns_cursor];
         char l1[96], l2[96];
-        snprintf(l1, sizeof(l1), "选中预设: %s", dp->name);
+        snprintf(l1, sizeof(l1), TR(STR_DNS_SELECTED_PRESET), dp->name);
         font12_draw_line(GFX_TOP, 18, 140, 364, COL_TEXT_MAIN, l1);
         if (dp->auto_dns) {
-            snprintf(l2, sizeof(l2), "DNS 详情: 自动获取 (清空手动 DNS)");
+            snprintf(l2, sizeof(l2), "%s", TR(STR_DNS_DETAIL_AUTO));
         } else {
             char b1[16], b2[16];
             profiles_format_ipv4(dp->dns1, b1);
             profiles_format_ipv4(dp->dns2, b2);
-            snprintf(l2, sizeof(l2), "首选 DNS: %s     备用 DNS: %s", b1, b2);
+            snprintf(l2, sizeof(l2), TR(STR_DNS_DETAIL_MANUAL), b1, b2);
         }
         font12_draw_line(GFX_TOP, 18, 158, 364, COL_TEXT_OK, l2);
 
         char scope_txt[96];
         if (dns_scope == 3) {
-            snprintf(scope_txt, sizeof(scope_txt), "作用范围: 全部已配置槽位 (槽位 1 + 2 + 3)    (左/右 切换)");
+            snprintf(scope_txt, sizeof(scope_txt), "%s", TR(STR_DNS_SCOPE_ALL));
         } else {
-            snprintf(scope_txt, sizeof(scope_txt), "作用范围: 仅 槽位 %d    (左/右 切换)", dns_scope + 1);
+            snprintf(scope_txt, sizeof(scope_txt), TR(STR_DNS_SCOPE_ONE), dns_scope + 1);
         }
         font12_draw_line(GFX_TOP, 18, 178, 364, COL_TEXT_WARN, scope_txt);
     }
@@ -850,7 +857,7 @@ static void draw_dns_screens(const UiMainState *st,
 
         char ipinfo[36];
         if (dp->auto_dns) {
-            snprintf(ipinfo, sizeof(ipinfo), "Auto");
+            snprintf(ipinfo, sizeof(ipinfo), "%s", TR(STR_VAL_AUTO));
         } else {
             char d1[16];
             profiles_format_ipv4(dp->dns1, d1);
@@ -862,13 +869,12 @@ static void draw_dns_screens(const UiMainState *st,
     }
 
     fb_draw_card(GFX_BOTTOM, 8, 186, 148, 28, COL_BLUE_BG, COL_BLUE_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 186, 148, 28, RGB8(255, 255, 255), "+ 新增自定义 DNS");
+    font12_draw_centered(GFX_BOTTOM, 8, 186, 148, 28, RGB8(255, 255, 255), TR(STR_BTN_DNS_ADD));
 
     fb_draw_card(GFX_BOTTOM, 164, 186, 148, 28, COL_BTN_BG, COL_BTN_BD);
-    font12_draw_centered(GFX_BOTTOM, 164, 186, 148, 28, COL_TEXT_MAIN, "返回主界面 (B)");
+    font12_draw_centered(GFX_BOTTOM, 164, 186, 148, 28, COL_TEXT_MAIN, TR(STR_BTN_BACK_MAIN));
 
-    font12_draw_centered(GFX_BOTTOM, 2, 220, 316, 16, COL_TEXT_MUTED,
-                         "A:应用DNS  左/右:切范围  SEL:删除  B:返回");
+    font12_draw_centered(GFX_BOTTOM, 2, 220, 316, 16, COL_TEXT_MUTED, TR(STR_LEGEND_DNS));
 
     gfxFlushBuffers();
     gfxSwapBuffers();
@@ -990,7 +996,7 @@ static void draw_editor_screens(const WifiProfile *p,
     fb_fill_rect(GFX_TOP, 0, 0, 400, 24, COL_HEADER_BG);
     const char *hdr_title = (custom_title && custom_title[0])
                                 ? custom_title
-                                : (is_edit ? "编辑 Wi-Fi 配置" : "新建 Wi-Fi 配置");
+                                : (is_edit ? TR(STR_ED_TITLE_EDIT) : TR(STR_ED_TITLE_NEW));
     font12_draw_line(GFX_TOP, 10, 6, 286, RGB8(255, 255, 255), hdr_title);
     fb_draw_topbar_status(s_mcu_ready);
 
@@ -998,26 +1004,25 @@ static void draw_editor_screens(const WifiProfile *p,
 
     char line[144];
     snprintf(line, sizeof(line), "SSID: %s  (%u/32B)",
-             p->ssid_len > 0 ? (const char *)p->ssid : "<必填 UTF-8>", (unsigned)p->ssid_len);
+             p->ssid_len > 0 ? (const char *)p->ssid : TR(STR_VAL_REQUIRED_UTF8), (unsigned)p->ssid_len);
     font12_draw_line(GFX_TOP, 18, 37, 254, p->ssid_len > 0 ? COL_TEXT_MAIN : COL_TEXT_WARN, line);
 
     char meta[48];
-    snprintf(meta, sizeof(meta), "服务:%s", cfg_svc ? cfg_svc : "-");
+    snprintf(meta, sizeof(meta), TR(STR_ED_TOP_SVC), cfg_svc ? cfg_svc : "-");
     font12_draw_line(GFX_TOP, 274, 37, 110, COL_TEXT_MUTED, meta);
 
-    snprintf(line, sizeof(line), "加密: %s    密码: %s",
+    snprintf(line, sizeof(line), TR(STR_DETAIL_SEC_PASS),
              wifi_security_short_name(p->security),
-             p->security == WIFI_SEC_OPEN ? "<开放无密码>" : (p->password[0] ? p->password : "<空>"));
+             p->security == WIFI_SEC_OPEN ? TR(STR_VAL_OPEN_NO_PASS) : (p->password[0] ? p->password : TR(STR_VAL_EMPTY)));
     font12_draw_line(GFX_TOP, 18, 56, 364, COL_TEXT_WARN, line);
 
     if (p->ssid_len > 0 && profiles_has_non_ascii(p->ssid, p->ssid_len)) {
         char hex[96];
         format_hex_preview(p->ssid, p->ssid_len, hex, sizeof(hex));
-        snprintf(line, sizeof(line), "UTF-8 原始字节: %s", hex);
+        snprintf(line, sizeof(line), TR(STR_ED_TOP_UTF8_HEX), hex);
         font12_draw_line(GFX_TOP, 18, 74, 364, RGB8(103, 232, 249), line);
     } else {
-        font12_draw_line(GFX_TOP, 18, 74, 364, COL_TEXT_MUTED,
-                         "编码: 纯 ASCII (支持中文 UTF-8 SSID，最长 32 字节)");
+        font12_draw_line(GFX_TOP, 18, 74, 364, COL_TEXT_MUTED, TR(STR_ED_TOP_ASCII_HINT));
     }
 
     char ip_s[16], sub_s[16], gw_s[16], d1_s[16], d2_s[16];
@@ -1028,54 +1033,50 @@ static void draw_editor_screens(const WifiProfile *p,
     profiles_format_ipv4(p->dns2, d2_s);
 
     if (p->dhcp) {
-        snprintf(line, sizeof(line), "IP: DHCP 自动获取    DNS: %s%s%s",
-                 p->auto_dns ? "自动" : d1_s,
+        snprintf(line, sizeof(line), TR(STR_ED_TOP_DHCP_DNS),
+                 p->auto_dns ? TR(STR_VAL_AUTO) : d1_s,
                  p->auto_dns ? "" : " / ",
                  p->auto_dns ? "" : d2_s);
     } else {
-        snprintf(line, sizeof(line), "IP: %s  掩码: %s  网关: %s", ip_s, sub_s, gw_s);
+        snprintf(line, sizeof(line), TR(STR_ED_TOP_STATIC_IP), ip_s, sub_s, gw_s);
     }
     font12_draw_line(GFX_TOP, 18, 92, 364, COL_TEXT_INFO, line);
 
     if (!p->dhcp) {
         snprintf(line, sizeof(line), "DNS: %s%s%s",
-                 p->auto_dns ? "自动" : d1_s,
+                 p->auto_dns ? TR(STR_VAL_AUTO) : d1_s,
                  p->auto_dns ? "" : " / ",
                  p->auto_dns ? "" : d2_s);
         font12_draw_line(GFX_TOP, 18, 109, 364, COL_TEXT_SUB, line);
     }
 
     if (p->proxy_enable) {
-        snprintf(line, sizeof(line), "代理: %s:%u  认证:%s  MTU:%u",
-                 p->proxy_host[0] ? p->proxy_host : "<未填>",
+        snprintf(line, sizeof(line), TR(STR_ED_TOP_PROXY_ON),
+                 p->proxy_host[0] ? p->proxy_host : TR(STR_VAL_UNSET),
                  (unsigned)p->proxy_port,
-                 p->proxy_auth ? (p->proxy_user[0] ? p->proxy_user : "开") : "关",
+                 p->proxy_auth ? (p->proxy_user[0] ? p->proxy_user : TR(STR_VAL_ON)) : TR(STR_VAL_OFF),
                  (unsigned)p->mtu);
         font12_draw_line(GFX_TOP, 18, p->dhcp ? 111 : 126, 364, COL_TEXT_WARN, line);
     } else {
-        snprintf(line, sizeof(line), "代理: 关闭    MTU: %u (标准 1400)", (unsigned)p->mtu);
+        snprintf(line, sizeof(line), TR(STR_ED_TOP_PROXY_OFF), (unsigned)p->mtu);
         font12_draw_line(GFX_TOP, 18, p->dhcp ? 111 : 126, 364, COL_TEXT_MUTED, line);
     }
 
-    font12_draw_line(GFX_TOP, 18, 144, 364, COL_TEXT_OK,
-                     "按 [START] 或点击 [保存配置] 保存 · 按 [B] 取消返回");
+    font12_draw_line(GFX_TOP, 18, 144, 364, COL_TEXT_OK, TR(STR_ED_TOP_SAVE_HINT));
 
     fb_draw_card(GFX_TOP, 10, 170, 380, 62, COL_CARD_BG,
                  (err_msg && err_msg[0]) ? COL_RED_BD : COL_CARD_BD);
     if (err_msg && err_msg[0] != '\0') {
-        font12_draw_line(GFX_TOP, 18, 177, 364, COL_TEXT_ERR, "保存前校验未通过:");
+        font12_draw_line(GFX_TOP, 18, 177, 364, COL_TEXT_ERR, TR(STR_ED_ERR_HEADER));
         font12_draw_text(GFX_TOP, 18, 195, 364, COL_TEXT_WARN, err_msg);
     } else {
-        font12_draw_text(GFX_TOP, 18, 177, 364, COL_TEXT_SUB,
-                         "全参数替代 3DS 系统网络设置: 支持中文 UTF-8 SSID、8 种加密、\n"
-                         "静态 IP、自定义/预设 DNS、HTTP 代理与基础认证、自定义 MTU。\n"
-                         "L/R 切页签，左/右调档位，A 打开键盘输入。");
+        font12_draw_text(GFX_TOP, 18, 177, 364, COL_TEXT_SUB, TR(STR_ED_HELP_TEXT));
     }
 
     /* Bottom screen: 3 tabs + scrollable items + Save/Cancel */
     fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
 
-    static const char *const k_tabs[3] = { "1.基础", "2.IP/DNS", "3.代理/MTU" };
+    const char *tabs[3] = { TR(STR_ED_TAB_BASIC), TR(STR_ED_TAB_NET), TR(STR_ED_TAB_PROXY) };
     for (int t = 0; t < 3; t++) {
         int tx = 8 + t * 103;
         bool act = (t == tab);
@@ -1083,7 +1084,7 @@ static void draw_editor_screens(const WifiProfile *p,
                      act ? COL_BLUE_BG : COL_BTN_BG,
                      act ? COL_BLUE_BD : COL_BTN_BD);
         font12_draw_centered(GFX_BOTTOM, tx, 6, 98, 22,
-                             act ? RGB8(255, 255, 255) : COL_TEXT_SUB, k_tabs[t]);
+                             act ? RGB8(255, 255, 255) : COL_TEXT_SUB, tabs[t]);
     }
 
     fb_draw_card(GFX_BOTTOM, 8, 32, 304, 150, COL_CARD_BG, COL_CARD_BD);
@@ -1111,52 +1112,52 @@ static void draw_editor_screens(const WifiProfile *p,
         if (tab == ED_TAB_BASIC) {
             switch (idx) {
                 case 0:
-                    lbl = "Wi-Fi SSID";
-                    snprintf(val, sizeof(val), "%s", p->ssid_len ? (const char *)p->ssid : "<必填 UTF-8>");
+                    lbl = TR(STR_ED_LBL_SSID);
+                    snprintf(val, sizeof(val), "%s", p->ssid_len ? (const char *)p->ssid : TR(STR_VAL_REQUIRED_UTF8));
                     break;
                 case 1:
-                    lbl = "加密方式";
+                    lbl = TR(STR_ED_LBL_SEC);
                     snprintf(val, sizeof(val), "< %s >", wifi_security_short_name(p->security));
                     break;
                 case 2:
-                    lbl = "Wi-Fi 密码";
+                    lbl = TR(STR_ED_LBL_PASS);
                     if (p->security == WIFI_SEC_OPEN) {
-                        snprintf(val, sizeof(val), "<开放网络无需密码>");
+                        snprintf(val, sizeof(val), "%s", TR(STR_VAL_OPEN_NO_PASS));
                         dimmed = true;
                     } else {
-                        snprintf(val, sizeof(val), "%s", p->password[0] ? p->password : "<点击输入密码>");
+                        snprintf(val, sizeof(val), "%s", p->password[0] ? p->password : TR(STR_VAL_TAP_INPUT_PASS));
                     }
                     break;
             }
         } else if (tab == ED_TAB_NET) {
             switch (idx) {
-                case 0: lbl = "IP 获取";  snprintf(val, sizeof(val), "< %s >", p->dhcp ? "DHCP 自动" : "手动静态 IP"); break;
-                case 1: lbl = "静态 IP";  snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : ip_s); dimmed = p->dhcp; break;
-                case 2: lbl = "子网掩码"; snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : sub_s); dimmed = p->dhcp; break;
-                case 3: lbl = "默认网关"; snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : gw_s); dimmed = p->dhcp; break;
-                case 4: lbl = "DNS 方式"; snprintf(val, sizeof(val), "< %s >", p->auto_dns ? "自动获取" : "手动指定"); break;
-                case 5: lbl = "首选 DNS"; snprintf(val, sizeof(val), "%s", p->auto_dns ? "<自动>" : d1_s); dimmed = p->auto_dns; break;
-                case 6: lbl = "备用 DNS"; snprintf(val, sizeof(val), "%s", p->auto_dns ? "<自动>" : d2_s); dimmed = p->auto_dns; break;
+                case 0: lbl = TR(STR_ED_LBL_IP_MODE);  snprintf(val, sizeof(val), "< %s >", p->dhcp ? TR(STR_VAL_DHCP_AUTO) : TR(STR_VAL_STATIC_IP)); break;
+                case 1: lbl = TR(STR_ED_LBL_STATIC_IP); snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : ip_s); dimmed = p->dhcp; break;
+                case 2: lbl = TR(STR_ED_LBL_SUBNET);   snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : sub_s); dimmed = p->dhcp; break;
+                case 3: lbl = TR(STR_ED_LBL_GATEWAY);  snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : gw_s); dimmed = p->dhcp; break;
+                case 4: lbl = TR(STR_ED_LBL_DNS_MODE); snprintf(val, sizeof(val), "< %s >", p->auto_dns ? TR(STR_VAL_AUTO_OBTAIN) : TR(STR_VAL_MANUAL_SET)); break;
+                case 5: lbl = TR(STR_ED_LBL_DNS1);     snprintf(val, sizeof(val), "%s", p->auto_dns ? TR(STR_VAL_AUTO_BRACKET) : d1_s); dimmed = p->auto_dns; break;
+                case 6: lbl = TR(STR_ED_LBL_DNS2);     snprintf(val, sizeof(val), "%s", p->auto_dns ? TR(STR_VAL_AUTO_BRACKET) : d2_s); dimmed = p->auto_dns; break;
                 case 7:
-                    lbl = "套用 DNS";
+                    lbl = TR(STR_ED_LBL_DNS_PRESET);
                     if (dns_presets && dns_presets->count > 0) {
                         int di = dns_pick % (int)dns_presets->count;
                         snprintf(val, sizeof(val), "< %s > [A]", dns_presets->items[di].name);
                     } else {
-                        snprintf(val, sizeof(val), "<无预设>");
+                        snprintf(val, sizeof(val), "%s", TR(STR_VAL_NO_PRESET));
                         dimmed = true;
                     }
                     break;
             }
         } else {
             switch (idx) {
-                case 0: lbl = "启用代理"; snprintf(val, sizeof(val), "< %s >", p->proxy_enable ? "开启" : "关闭"); break;
-                case 1: lbl = "代理地址"; snprintf(val, sizeof(val), "%s", !p->proxy_enable ? "<未启用>" : (p->proxy_host[0] ? p->proxy_host : "<点击输入>")); dimmed = !p->proxy_enable; break;
-                case 2: lbl = "代理端口"; snprintf(val, sizeof(val), "%u", (unsigned)p->proxy_port); dimmed = !p->proxy_enable; break;
-                case 3: lbl = "代理认证"; snprintf(val, sizeof(val), "< %s >", p->proxy_auth ? "需要账密" : "无需验证"); dimmed = !p->proxy_enable; break;
-                case 4: lbl = "代理用户"; snprintf(val, sizeof(val), "%s", (!p->proxy_enable || !p->proxy_auth) ? "<无>" : (p->proxy_user[0] ? p->proxy_user : "<输入>")); dimmed = (!p->proxy_enable || !p->proxy_auth); break;
-                case 5: lbl = "代理密码"; snprintf(val, sizeof(val), "%s", (!p->proxy_enable || !p->proxy_auth) ? "<无>" : (p->proxy_pass[0] ? p->proxy_pass : "<输入>")); dimmed = (!p->proxy_enable || !p->proxy_auth); break;
-                case 6: lbl = "MTU 大小"; snprintf(val, sizeof(val), "< %u > (A自定义)", (unsigned)p->mtu); break;
+                case 0: lbl = TR(STR_ED_LBL_PROXY_EN);   snprintf(val, sizeof(val), "< %s >", p->proxy_enable ? TR(STR_VAL_ENABLED) : TR(STR_VAL_DISABLED)); break;
+                case 1: lbl = TR(STR_ED_LBL_PROXY_HOST); snprintf(val, sizeof(val), "%s", !p->proxy_enable ? TR(STR_VAL_NOT_ENABLED) : (p->proxy_host[0] ? p->proxy_host : TR(STR_VAL_TAP_INPUT))); dimmed = !p->proxy_enable; break;
+                case 2: lbl = TR(STR_ED_LBL_PROXY_PORT); snprintf(val, sizeof(val), "%u", (unsigned)p->proxy_port); dimmed = !p->proxy_enable; break;
+                case 3: lbl = TR(STR_ED_LBL_PROXY_AUTH); snprintf(val, sizeof(val), "< %s >", p->proxy_auth ? TR(STR_ED_VAL_PROXY_AUTH_ON) : TR(STR_ED_VAL_PROXY_AUTH_OFF)); dimmed = !p->proxy_enable; break;
+                case 4: lbl = TR(STR_ED_LBL_PROXY_USER); snprintf(val, sizeof(val), "%s", (!p->proxy_enable || !p->proxy_auth) ? TR(STR_VAL_NONE) : (p->proxy_user[0] ? p->proxy_user : TR(STR_VAL_INPUT_SHORT))); dimmed = (!p->proxy_enable || !p->proxy_auth); break;
+                case 5: lbl = TR(STR_ED_LBL_PROXY_PASS); snprintf(val, sizeof(val), "%s", (!p->proxy_enable || !p->proxy_auth) ? TR(STR_VAL_NONE) : (p->proxy_pass[0] ? p->proxy_pass : TR(STR_VAL_INPUT_SHORT))); dimmed = (!p->proxy_enable || !p->proxy_auth); break;
+                case 6: lbl = TR(STR_ED_LBL_MTU);        snprintf(val, sizeof(val), TR(STR_ED_VAL_MTU_CUSTOM), (unsigned)p->mtu); break;
             }
         }
 
@@ -1167,13 +1168,12 @@ static void draw_editor_screens(const WifiProfile *p,
     }
 
     fb_draw_card(GFX_BOTTOM, 8, 188, 148, 28, COL_GREEN_BG, COL_GREEN_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 188, 148, 28, RGB8(255, 255, 255), "保存配置 (START)");
+    font12_draw_centered(GFX_BOTTOM, 8, 188, 148, 28, RGB8(255, 255, 255), TR(STR_BTN_SAVE_START));
 
     fb_draw_card(GFX_BOTTOM, 164, 188, 148, 28, COL_BTN_BG, COL_BTN_BD);
-    font12_draw_centered(GFX_BOTTOM, 164, 188, 148, 28, COL_TEXT_MAIN, "取消返回 (B)");
+    font12_draw_centered(GFX_BOTTOM, 164, 188, 148, 28, COL_TEXT_MAIN, TR(STR_BTN_CANCEL_BACK));
 
-    font12_draw_centered(GFX_BOTTOM, 4, 220, 312, 16, COL_TEXT_MUTED,
-                         "L/R:切页签  A:输入  左/右:调项  START:保存  B:取消");
+    font12_draw_centered(GFX_BOTTOM, 4, 220, 312, 16, COL_TEXT_MUTED, TR(STR_LEGEND_EDITOR));
 
     gfxFlushBuffers();
     gfxSwapBuffers();
@@ -1291,13 +1291,13 @@ bool ui_run_profile_editor(WifiProfile *profile,
             if (tab == ED_TAB_BASIC) {
                 if (cursor == 0) {
                     char tmp[128] = {0};
-                    if (prompt_swkbd_utf8("输入 Wi-Fi SSID (UTF-8 最长 32 字节)",
+                    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_SSID),
                                           (const char *)draft.ssid,
                                           tmp, sizeof(tmp), 32, false)) {
                         size_t len = strlen(tmp);
                         if (len == 0 || len > WIFI_MAX_SSID_LEN) {
                             snprintf(err_msg, sizeof(err_msg),
-                                     "SSID 长度为 %u 字节，超过 32 字节上限", (unsigned)len);
+                                     TR(STR_ERR_SSID_TOO_LONG), (unsigned)len);
                         } else {
                             memcpy(draft.ssid, tmp, len + 1);
                             draft.ssid_len = (uint8_t)len;
@@ -1307,11 +1307,11 @@ bool ui_run_profile_editor(WifiProfile *profile,
                     draft.security = wifi_security_next_ui(draft.security);
                 } else if (cursor == 2 && draft.security != WIFI_SEC_OPEN) {
                     char tmp[128] = {0};
-                    if (prompt_swkbd_utf8("输入 Wi-Fi 密码 (明文, 8~64 字节)", draft.password,
+                    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_PASS), draft.password,
                                           tmp, sizeof(tmp), WIFI_MAX_PASS_LEN, false)) {
                         size_t len = strlen(tmp);
                         if (len > WIFI_MAX_PASS_LEN) {
-                            snprintf(err_msg, sizeof(err_msg), "密码超过 64 字节上限");
+                            snprintf(err_msg, sizeof(err_msg), "%s", TR(STR_ERR_PASS_TOO_LONG));
                         } else {
                             memcpy(draft.password, tmp, len + 1);
                             if (wifi_security_is_wep(draft.security)) {
@@ -1327,17 +1327,17 @@ bool ui_run_profile_editor(WifiProfile *profile,
                         profiles_parse_ipv4("255.255.255.0", draft.subnet);
                     }
                 } else if (cursor == 1 && !draft.dhcp) {
-                    edit_ipv4_field("静态 IP (如 192.168.1.50)", draft.ip, err_msg, sizeof(err_msg));
+                    edit_ipv4_field(TR(STR_KBD_HINT_STATIC_IP), draft.ip, err_msg, sizeof(err_msg));
                 } else if (cursor == 2 && !draft.dhcp) {
-                    edit_ipv4_field("子网掩码 (如 255.255.255.0)", draft.subnet, err_msg, sizeof(err_msg));
+                    edit_ipv4_field(TR(STR_KBD_HINT_SUBNET), draft.subnet, err_msg, sizeof(err_msg));
                 } else if (cursor == 3 && !draft.dhcp) {
-                    edit_ipv4_field("默认网关 (如 192.168.1.1)", draft.gateway, err_msg, sizeof(err_msg));
+                    edit_ipv4_field(TR(STR_KBD_HINT_GATEWAY), draft.gateway, err_msg, sizeof(err_msg));
                 } else if (cursor == 4) {
                     draft.auto_dns = !draft.auto_dns;
                 } else if (cursor == 5 && !draft.auto_dns) {
-                    edit_ipv4_field("首选 DNS (如 1.1.1.1)", draft.dns1, err_msg, sizeof(err_msg));
+                    edit_ipv4_field(TR(STR_KBD_HINT_DNS1), draft.dns1, err_msg, sizeof(err_msg));
                 } else if (cursor == 6 && !draft.auto_dns) {
-                    edit_ipv4_field("备用 DNS (如 8.8.8.8)", draft.dns2, err_msg, sizeof(err_msg));
+                    edit_ipv4_field(TR(STR_KBD_HINT_DNS2), draft.dns2, err_msg, sizeof(err_msg));
                 } else if (cursor == 7 && dns_presets && dns_presets->count > 0) {
                     const DnsPreset *dp = &dns_presets->items[dns_pick % (int)dns_presets->count];
                     draft.auto_dns = dp->auto_dns;
@@ -1349,41 +1349,41 @@ bool ui_run_profile_editor(WifiProfile *profile,
                     draft.proxy_enable = !draft.proxy_enable;
                 } else if (cursor == 1 && draft.proxy_enable) {
                     char tmp[64] = {0};
-                    if (prompt_swkbd_utf8("输入代理服务器地址 (最长 47 字符)", draft.proxy_host,
+                    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_HOST), draft.proxy_host,
                                           tmp, sizeof(tmp), WIFI_MAX_PROXY_HOST, false)) {
                         snprintf(draft.proxy_host, sizeof(draft.proxy_host), "%s", tmp);
                     }
                 } else if (cursor == 2 && draft.proxy_enable) {
                     char cur[16], tmp[16] = {0};
                     snprintf(cur, sizeof(cur), "%u", (unsigned)draft.proxy_port);
-                    if (prompt_swkbd_utf8("输入代理端口 (1~65535)", cur,
+                    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_PORT), cur,
                                           tmp, sizeof(tmp), 5, true)) {
                         long v = strtol(tmp, NULL, 10);
                         if (v >= 1 && v <= 65535) draft.proxy_port = (uint16_t)v;
-                        else snprintf(err_msg, sizeof(err_msg), "代理端口必须在 1~65535 之间");
+                        else snprintf(err_msg, sizeof(err_msg), "%s", TR(STR_ERR_PROXY_PORT_RANGE));
                     }
                 } else if (cursor == 3 && draft.proxy_enable) {
                     draft.proxy_auth = !draft.proxy_auth;
                 } else if (cursor == 4 && draft.proxy_enable && draft.proxy_auth) {
                     char tmp[48] = {0};
-                    if (prompt_swkbd_utf8("输入代理用户名 (最长 31 字符)", draft.proxy_user,
+                    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_USER), draft.proxy_user,
                                           tmp, sizeof(tmp), WIFI_MAX_PROXY_USER, false)) {
                         snprintf(draft.proxy_user, sizeof(draft.proxy_user), "%s", tmp);
                     }
                 } else if (cursor == 5 && draft.proxy_enable && draft.proxy_auth) {
                     char tmp[48] = {0};
-                    if (prompt_swkbd_utf8("输入代理密码 (明文, 最长 31 字符)", draft.proxy_pass,
+                    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_PASS), draft.proxy_pass,
                                           tmp, sizeof(tmp), WIFI_MAX_PROXY_PASS, false)) {
                         snprintf(draft.proxy_pass, sizeof(draft.proxy_pass), "%s", tmp);
                     }
                 } else if (cursor == 6) {
                     char cur[16], tmp[16] = {0};
                     snprintf(cur, sizeof(cur), "%u", (unsigned)draft.mtu);
-                    if (prompt_swkbd_utf8("输入 MTU 数值 (576~1500, 默认 1400)", cur,
+                    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_MTU), cur,
                                           tmp, sizeof(tmp), 4, true)) {
                         long v = strtol(tmp, NULL, 10);
                         if (v >= 576 && v <= 1500) draft.mtu = (uint16_t)v;
-                        else snprintf(err_msg, sizeof(err_msg), "MTU 必须在 576~1500 之间");
+                        else snprintf(err_msg, sizeof(err_msg), "%s", TR(STR_ERR_MTU_RANGE));
                     }
                 }
             }

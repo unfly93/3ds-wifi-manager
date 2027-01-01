@@ -21,6 +21,9 @@
 5. **双缓冲防闪屏与三槽位独立备份恢复**：
    - 上下屏全程双缓冲成对重绘（`dirty = 2` 双帧同步 + `swkbd` 返回后自动恢复双缓冲），零闪屏。
    - 首次运行自动为 3 个原始槽位静默生成 `slot1_backup.bin` ~ `slot3_backup.bin` 作为兜底（位于 SD 卡 `/3ds/wifi-manager/`）。
+6. **多语言国际化和社区热覆盖（接入 [`ctr-i18n`](https://github.com/unfly93/ctr-i18n)）**：
+   - 内置 `English (en)` 与 `简体中文 (zh-CN)`，首次启动自动跟随 3DS 系统语言（`CFGU_GetSystemLanguage`），支持通过下屏右下角语言按钮一键循环切换并持久化保存到 `settings.json`。
+   - 支持将社区语言包（如 `ja.json`、`zh-TW.json`、`fr.json`）放入 `sdmc:/3ds/wifi-manager/lang/` 实现免编译热覆盖，内置构建期与运行时双重 `printf` 占位符防崩溃校验。
 
 ---
 
@@ -28,14 +31,19 @@
 
 ```text
 3ds-wifi-manager/
-├── Makefile                # 构建 .3dsx 与 .cia（自动打包 romfs 与 makerom / bannertool）
-├── app.rsf                 # CIA 打包配置（声明 cfg:i / cfg:s / ac:u / ac:i / ptm:u / mcu::HWC / RomFs）
+├── Makefile                # 构建 .3dsx 与 .cia（集成 ctr-i18n 代码生成与占位符校验）
+├── app.rsf                 # CIA 打包配置（声明 cfg:i / cfg:s / cfg:u / ac:u / ac:i / ptm:u / mcu::HWC / RomFs）
+├── crowdin.yml             # Crowdin 多语言同步配置
 ├── LICENSE                 # MIT License
 ├── icon.png / banner.png   # 48×48 应用图标与 256×128 HOME 菜单横幅
+├── locales/                # 多语言 JSON 资源（en.json / zh-CN.json）
+├── third_party/
+│   └── ctr-i18n/           # 多语言引擎子模块（unfly93/ctr-i18n）
 ├── romfs/
 │   └── font12.bin          # 12px 全中英文 UTF-8 点阵字库
 └── source/
     ├── main.c              # 主入口、紧凑统一列表、移动排序提交、删除补位与主循环
+    ├── app_i18n.h / .c     # ctr-i18n 适配层（系统语言解析、SD 覆盖扫描、settings.json 持久化）
     ├── font12.h / .c       # 帧缓冲图形绘制原语、12px UTF-8 字体渲染、顶栏时钟电量
     ├── wifi_cfg.h / .c     # 三槽位 0xC00 结构体映射、ac:i 实时缓存同步、cfg:i 回退、CRC-16 与 AC 重连
     ├── pbkdf2.h / .c       # 内置 FIPS 180-4 SHA-1 / RFC 2104 HMAC-SHA1 / RFC 2898 PBKDF2-HMAC-SHA1
@@ -57,9 +65,10 @@
 | `Y` | 连接当前槽位：仅光标在槽位 1~3 的项上有效；备选项会在日志栏提示“请先按 X 将其移入槽位 1~3 后再连接” |
 | `SELECT` | 删除当前项（二次确认，后续项自动补位） |
 | `START` | 退出程序；编辑器内保存并返回 |
-| 触屏 `[+ 新建 Wi-Fi]` | 新建 Wi-Fi，加入列表末尾（不足 3 项时自动落入下一个空槽位） |
+| 触屏 `[+ 新建]` | 新建 Wi-Fi，加入列表末尾（不足 3 项时自动落入下一个空槽位） |
 | 触屏 `[复制副本]` | 克隆当前选中项到列表末尾（方便做同 SSID 的不同代理 / DNS 分支） |
 | 触屏 `[修改 DNS]` | 打开独立快捷 DNS 页面 |
+| 触屏 `[语言:自动]` | 循环切换界面语言（跟随系统 / English / 简体中文 / SD 社区语言包）并保存 |
 
 **移动模式（按 `X` 后）**：`上 / 下` 循环移动 · `A` 确认并写入 · `B` 取消并还原原位置（取消时零写入）。
 
@@ -69,6 +78,8 @@
 
 - `sdmc:/3ds/wifi-manager/profiles.json`：SD 备选 Wi-Fi 库（UTF-8 JSON，含代理与 MTU 字段）
 - `sdmc:/3ds/wifi-manager/dns_presets.json`：快捷 DNS 预设库
+- `sdmc:/3ds/wifi-manager/settings.json`：界面语言偏好设置（`auto` / `en` / `zh-CN` / 社区包代码）
+- `sdmc:/3ds/wifi-manager/lang/<lang>.json`：可选 SD 卡社区语言包或热覆盖文件（如 `zh-TW.json`、`ja.json`）
 - `sdmc:/3ds/wifi-manager/debug.log`：运行与 IPC 诊断日志（含 `ac:i` / `cfg:i` / `ACU_ConnectAsync` 返回码，超过 128 KB 自动轮转）
 - `sdmc:/3ds/wifi-manager/slot1_backup.bin` ~ `slot3_backup.bin`：原始 NAND 三槽位 3072 字节安全备份
 
@@ -77,9 +88,11 @@
 ## 编译指南
 
 ```bash
-make        # 编译 output/3ds-wifi-manager.3dsx 与 output/3ds-wifi-manager.cia（需 makerom）
-make 3dsx   # 仅编译 .3dsx
-make clean  # 清理构建目录
+git submodule update --init --recursive
+make check-i18n # 校验多语言 JSON 与 printf 占位符
+make            # 编译 output/3ds-wifi-manager.3dsx 与 output/3ds-wifi-manager.cia（需 makerom）
+make 3dsx       # 仅编译 .3dsx
+make clean      # 清理构建目录
 ```
 
 ---
