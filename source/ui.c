@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -93,7 +94,7 @@ void ui_log_init_file(void) {
 
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
-    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m1 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
+    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m2 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
             tm ? (tm->tm_year + 1900) : 0,
             tm ? (tm->tm_mon + 1)     : 0,
             tm ? tm->tm_mday          : 0,
@@ -358,16 +359,19 @@ static void draw_main_top(const UiMainState *st) {
         float ssid_x = 18.0f + badge_w + 6.0f;
         ui_c2d_draw_line(ssid_x, 36, rx - ssid_x - 6.0f, UI_FONT_MD, th->text_main, (const char *)p->ssid);
 
-        /* Row 2 (y=55): Security + Plaintext Password */
+        /* Row 2 (y=55): Security + Plaintext Password / WPS PMK */
         char pline[128];
         if (p->security == WIFI_SEC_OPEN) {
             snprintf(pline, sizeof(pline), TR(STR_DETAIL_SEC_OPEN),
                      wifi_security_to_string(p->security));
             ui_c2d_draw_line(18, 55, 364, UI_FONT_SM, th->text_info, pline);
         } else {
+            const char *pw_disp = p->password[0]
+                                      ? p->password
+                                      : ((wifi_security_is_wpa(p->security) && p->has_pmk)
+                                             ? TR(STR_VAL_WPS_PMK) : TR(STR_VAL_EMPTY));
             snprintf(pline, sizeof(pline), TR(STR_DETAIL_SEC_PASS),
-                     wifi_security_short_name(p->security),
-                     p->password[0] ? p->password : TR(STR_VAL_EMPTY));
+                     wifi_security_short_name(p->security), pw_disp);
             ui_c2d_draw_line(18, 55, 364, UI_FONT_SM, th->text_warn, pline);
         }
 
@@ -561,12 +565,10 @@ static void draw_main_bottom(const UiMainState *st) {
     ui_c2d_draw_centered(166, 186, 72, 28, UI_FONT_SM,
                          moving ? th->text_muted : th->badge_text, TR(STR_BTN_EDIT_DNS));
 
-    char lang_buf[CTR_I18N_CODE_MAX];
-    const char *lang_lbl = app_i18n_button_label(lang_buf, sizeof(lang_buf));
     ui_c2d_draw_card(242, 186, 70, 28,
                      moving ? th->dim_bg : th->btn_bg, moving ? th->dim_bd : th->blue_bd);
     ui_c2d_draw_centered(242, 186, 70, 28, UI_FONT_SM,
-                         moving ? th->text_muted : th->btn_text, lang_lbl);
+                         moving ? th->text_muted : th->btn_text, TR(STR_BTN_SETTINGS));
 
     /* 3. Single Clean Physical Key Legend */
     ui_c2d_draw_centered(2, 219, 316, 17, UI_FONT_XS, moving ? th->text_warn : th->text_muted,
@@ -614,7 +616,7 @@ UiTouchAction ui_hit_test_main(int tx, int ty, int count, int selected, int *out
         if (tx >= 8   && tx <= 86)  return UI_ACT_NEW;
         if (tx >= 90  && tx <= 162) return UI_ACT_COPY;
         if (tx >= 166 && tx <= 238) return UI_ACT_DNS;
-        if (tx >= 242 && tx <= 312) return UI_ACT_LANG;
+        if (tx >= 242 && tx <= 312) return UI_ACT_SETTINGS;
     }
 
     return UI_ACT_NONE;
@@ -991,9 +993,14 @@ static void draw_editor_screens(const WifiProfile *p,
     snprintf(meta, sizeof(meta), TR(STR_ED_TOP_SVC), cfg_svc ? cfg_svc : "-");
     ui_c2d_draw_line(274, 36, 110, UI_FONT_XS, th->text_muted, meta);
 
+    const char *ed_pw_disp = (p->security == WIFI_SEC_OPEN)
+                                 ? TR(STR_VAL_OPEN_NO_PASS)
+                                 : (p->password[0]
+                                        ? p->password
+                                        : ((wifi_security_is_wpa(p->security) && p->has_pmk)
+                                               ? TR(STR_VAL_WPS_PMK) : TR(STR_VAL_EMPTY)));
     snprintf(line, sizeof(line), TR(STR_DETAIL_SEC_PASS),
-             wifi_security_short_name(p->security),
-             p->security == WIFI_SEC_OPEN ? TR(STR_VAL_OPEN_NO_PASS) : (p->password[0] ? p->password : TR(STR_VAL_EMPTY)));
+             wifi_security_short_name(p->security), ed_pw_disp);
     ui_c2d_draw_line(18, 55, 364, UI_FONT_SM, th->text_warn, line);
 
     if (p->ssid_len > 0 && profiles_has_non_ascii(p->ssid, p->ssid_len)) {
@@ -1104,8 +1111,12 @@ static void draw_editor_screens(const WifiProfile *p,
                     if (p->security == WIFI_SEC_OPEN) {
                         snprintf(val, sizeof(val), "%s", TR(STR_VAL_OPEN_NO_PASS));
                         dimmed = true;
+                    } else if (p->password[0]) {
+                        snprintf(val, sizeof(val), "%s", p->password);
+                    } else if (wifi_security_is_wpa(p->security) && p->has_pmk) {
+                        snprintf(val, sizeof(val), "%s", TR(STR_VAL_WPS_PMK));
                     } else {
-                        snprintf(val, sizeof(val), "%s", p->password[0] ? p->password : TR(STR_VAL_TAP_INPUT_PASS));
+                        snprintf(val, sizeof(val), "%s", TR(STR_VAL_TAP_INPUT_PASS));
                     }
                     break;
             }
@@ -1279,6 +1290,10 @@ bool ui_run_profile_editor(WifiProfile *profile,
                             snprintf(err_msg, sizeof(err_msg), "%s", TR(STR_ERR_PASS_TOO_LONG));
                         } else {
                             memcpy(draft.password, tmp, len + 1);
+                            if (len > 0) {
+                                draft.has_pmk = false;
+                                memset(draft.pmk, 0, sizeof(draft.pmk));
+                            }
                             if (wifi_security_is_wep(draft.security)) {
                                 draft.security = wifi_security_from_string("WEP", len);
                             }
@@ -1360,4 +1375,234 @@ bool ui_run_profile_editor(WifiProfile *profile,
     }
 
     return false;
+}
+
+/* ============================================================================
+ * Dedicated Settings Screen (Language / Theme / Font Diagnostics / Slot Backups)
+ * ============================================================================ */
+#define SET_ROW_LANG   0
+#define SET_ROW_THEME  1
+#define SET_ROW_FONT   2
+#define SET_ROW_BAK0   3
+#define SET_ROW_BAK1   4
+#define SET_ROW_BAK2   5
+#define SET_ROW_COUNT  6
+
+typedef struct {
+    bool exists;
+    bool occupied;
+    char ssid[WIFI_MAX_SSID_LEN + 1];
+} BackupInfo;
+
+static void load_backup_infos(BackupInfo info[WIFI_SLOT_COUNT]) {
+    for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+        memset(&info[i], 0, sizeof(info[i]));
+        info[i].exists = wifi_slot_peek_backup(i, &info[i].occupied, info[i].ssid, sizeof(info[i].ssid));
+    }
+}
+
+static const char *font_source_full_label(void) {
+    int src = ui_c2d_font_source();
+    if (src == 0) return TR(STR_SET_FONT_SRC_SD_FULL);
+    if (src == 1) return TR(STR_SET_FONT_SRC_ROM_FULL);
+    return TR(STR_SET_FONT_SRC_SYS_FULL);
+}
+
+static void draw_settings_screens(const UiMainState *st,
+                                  int cursor,
+                                  const char lang_opts[][CTR_I18N_CODE_MAX],
+                                  size_t lang_count,
+                                  const BackupInfo bak[WIFI_SLOT_COUNT]) {
+    const UiTheme *th = ui_c2d_theme();
+    ui_c2d_frame_begin();
+
+    /* Top screen: Header + Contextual Diagnostics Card + 4-Line Log Card */
+    ui_c2d_scene_top(th->top_bg);
+    draw_top_header_bar(st);
+
+    ui_c2d_draw_card(10, 30, 380, 114, th->card_bg, th->card_bd);
+    ui_c2d_fill_rect(11, 31, 378, 22, th->card_hdr_bg);
+    ui_c2d_draw_line(18, 35, 364, UI_FONT_SM, th->text_info, TR(STR_SET_TITLE));
+
+    char l1[128] = {0}, l2[128] = {0}, l3[128] = {0};
+    if (cursor == SET_ROW_LANG) {
+        char pref_buf[CTR_I18N_CODE_MAX];
+        const char *pref_lbl = app_i18n_option_label(app_i18n_current_pref(), pref_buf, sizeof(pref_buf));
+        snprintf(l1, sizeof(l1), TR(STR_SET_INFO_LANG_1), pref_lbl, ctr_i18n_active_code());
+        snprintf(l2, sizeof(l2), TR(STR_SET_INFO_LANG_2), (unsigned)(lang_count > 0 ? lang_count - 1 : 0));
+        snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_LANG_3));
+    } else if (cursor == SET_ROW_THEME) {
+        const char *th_lbl = TR(ui_c2d_get_theme() == UI_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK);
+        snprintf(l1, sizeof(l1), TR(STR_SET_INFO_THEME_1), th_lbl);
+        snprintf(l2, sizeof(l2), "%s", TR(STR_SET_INFO_THEME_2));
+        snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_THEME_3));
+    } else if (cursor == SET_ROW_FONT) {
+        bool ok = ui_c2d_font_supports_active();
+        snprintf(l1, sizeof(l1), TR(STR_SET_INFO_FONT_1), font_source_full_label());
+        snprintf(l2, sizeof(l2), TR(STR_SET_INFO_FONT_2),
+                 ctr_i18n_active_code(), ok ? TR(STR_SET_FONT_OK) : TR(STR_SET_FONT_FALLBACK));
+        snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_FONT_3));
+    } else {
+        int slot = cursor - SET_ROW_BAK0;
+        const WifiProfile *cur = (st && slot >= 0 && slot < WIFI_SLOT_COUNT) ? st->cards[slot] : NULL;
+        const char *cur_name = cur ? (const char *)cur->ssid : TR(STR_SET_BAK_EMPTY);
+        const char *bak_name = !bak[slot].exists
+                                   ? TR(STR_SET_BAK_MISSING)
+                                   : (bak[slot].occupied ? bak[slot].ssid : TR(STR_SET_BAK_EMPTY));
+        snprintf(l1, sizeof(l1), TR(STR_SET_INFO_BAK_CUR), slot + 1, cur_name);
+        snprintf(l2, sizeof(l2), TR(STR_SET_INFO_BAK_FILE), bak_name);
+        snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_BAK_HINT));
+    }
+
+    ui_c2d_draw_line(18, 60, 364, UI_FONT_SM, th->text_main, l1);
+    ui_c2d_draw_line(18, 84, 364, UI_FONT_SM, th->text_ok, l2);
+    ui_c2d_draw_line(18, 110, 364, UI_FONT_XS, th->text_muted, l3);
+
+    draw_top_log_card(10, 150, 380, 84, 4);
+
+    /* Bottom screen: Settings Card (6 fixed rows) + Action Buttons */
+    ui_c2d_scene_bottom(th->bot_bg);
+    ui_c2d_draw_card(8, 6, 304, 174, th->card_bg, th->card_bd);
+    ui_c2d_fill_rect(9, 7, 302, 19, th->card_hdr_bg);
+    ui_c2d_fill_rect(9, 26, 302, 1, th->card_bd);
+    ui_c2d_draw_line(14, 9, 290, UI_FONT_XS, th->text_info, TR(STR_SET_TITLE));
+
+    for (int r = 0; r < SET_ROW_COUNT; r++) {
+        float y = 29.0f + r * 24.0f;
+        bool is_cur = (r == cursor);
+
+        if (is_cur) {
+            ui_c2d_fill_rect(12, y, 296, 23, th->blue_bg);
+            ui_c2d_fill_rect(12, y, 3, 23, th->blue_bd);
+        } else if (r & 1) {
+            ui_c2d_fill_rect(12, y, 296, 23, th->card_alt);
+        }
+
+        if (r == SET_ROW_BAK0) {
+            ui_c2d_fill_rect(12, y - 1, 296, 1, th->card_bd);
+        }
+
+        char lbl[48] = {0};
+        char val[96] = {0};
+        bool dimmed  = false;
+
+        if (r == SET_ROW_LANG) {
+            snprintf(lbl, sizeof(lbl), "%s", TR(STR_SET_LBL_LANG));
+            char lb[CTR_I18N_CODE_MAX];
+            const char *opt_lbl = app_i18n_option_label(app_i18n_current_pref(), lb, sizeof(lb));
+            snprintf(val, sizeof(val), "< %s >", opt_lbl);
+        } else if (r == SET_ROW_THEME) {
+            snprintf(lbl, sizeof(lbl), "%s", TR(STR_SET_LBL_THEME));
+            snprintf(val, sizeof(val), "< %s >",
+                     TR(ui_c2d_get_theme() == UI_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK));
+        } else if (r == SET_ROW_FONT) {
+            snprintf(lbl, sizeof(lbl), "%s", TR(STR_SET_LBL_FONT));
+            snprintf(val, sizeof(val), "%s · %s",
+                     ui_c2d_font_source_label(),
+                     ui_c2d_font_supports_active() ? TR(STR_SET_FONT_OK) : TR(STR_SET_FONT_FALLBACK));
+        } else {
+            int slot = r - SET_ROW_BAK0;
+            snprintf(lbl, sizeof(lbl), TR(STR_SET_LBL_BACKUP_SLOT), slot + 1);
+            if (!bak[slot].exists) {
+                snprintf(val, sizeof(val), "%s", TR(STR_SET_BAK_MISSING));
+                dimmed = true;
+            } else if (!bak[slot].occupied) {
+                snprintf(val, sizeof(val), "%s", TR(STR_SET_BAK_EMPTY));
+                dimmed = true;
+            } else {
+                snprintf(val, sizeof(val), "%s", bak[slot].ssid);
+            }
+        }
+
+        ui_c2d_draw_line(18, y + 4, 102, UI_FONT_SM,
+                         is_cur ? th->row_sel_text : th->text_sub, lbl);
+        ui_c2d_draw_line(124, y + 4, 180, UI_FONT_SM,
+                         is_cur ? th->row_sel_text : (dimmed ? th->text_muted : th->text_ok), val);
+    }
+
+    bool on_bak = (cursor >= SET_ROW_BAK0);
+    const char *act_lbl = on_bak
+                              ? TR(STR_BTN_SET_RESTORE)
+                              : (cursor == SET_ROW_FONT ? TR(STR_BTN_SET_RELOAD) : TR(STR_BTN_SET_SWITCH));
+    u32 act_bg = on_bak ? th->amber_bg : th->blue_bg;
+    u32 act_bd = on_bak ? th->amber_bd : th->blue_bd;
+
+    ui_c2d_draw_card(8, 186, 148, 28, act_bg, act_bd);
+    ui_c2d_draw_centered(8, 186, 148, 28, UI_FONT_SM, th->badge_text, act_lbl);
+
+    ui_c2d_draw_card(164, 186, 148, 28, th->btn_bg, th->btn_bd);
+    ui_c2d_draw_centered(164, 186, 148, 28, UI_FONT_SM, th->btn_text, TR(STR_BTN_BACK_MAIN));
+
+    ui_c2d_draw_centered(2, 219, 316, 17, UI_FONT_XS, th->text_muted,
+                         on_bak ? TR(STR_LEGEND_SET_BAK) : TR(STR_LEGEND_SET_MAIN));
+
+    (void)lang_opts;
+    ui_c2d_frame_end();
+}
+
+void ui_run_settings_screen(UiMainState *st,
+                            UiSettingsDispatchFn dispatch,
+                            void *user_ctx) {
+    char lang_opts[APP_I18N_MAX_OPTIONS][CTR_I18N_CODE_MAX];
+    size_t lang_count = app_i18n_get_options(lang_opts, APP_I18N_MAX_OPTIONS);
+    BackupInfo bak[WIFI_SLOT_COUNT];
+    load_backup_infos(bak);
+
+    int cursor = 0;
+
+    while (aptMainLoop()) {
+        draw_settings_screens(st, cursor, lang_opts, lang_count, bak);
+
+        hidScanInput();
+        u32 kDown = hidKeysDown();
+
+        if (kDown & KEY_TOUCH) {
+            touchPosition tp;
+            hidTouchRead(&tp);
+            if (tp.px >= 12 && tp.px <= 308 && tp.py >= 29 && tp.py < 29 + SET_ROW_COUNT * 24) {
+                int tapped = (tp.py - 29) / 24;
+                if (tapped >= 0 && tapped < SET_ROW_COUNT) {
+                    if (tapped == cursor) kDown |= KEY_A;
+                    else cursor = tapped;
+                }
+            } else if (tp.py >= 186 && tp.py <= 214) {
+                if (tp.px >= 8 && tp.px <= 156)        kDown |= KEY_A;
+                else if (tp.px >= 164 && tp.px <= 312) kDown |= KEY_B;
+            }
+        }
+
+        if (kDown & KEY_B) break;
+
+        if (kDown & KEY_UP) {
+            cursor = (cursor + SET_ROW_COUNT - 1) % SET_ROW_COUNT;
+        } else if (kDown & KEY_DOWN) {
+            cursor = (cursor + 1) % SET_ROW_COUNT;
+        } else if (dispatch) {
+            int dir = (kDown & KEY_LEFT) ? -1 : ((kDown & (KEY_RIGHT | KEY_A)) ? 1 : 0);
+            if (cursor == SET_ROW_LANG && dir != 0 && lang_count > 0) {
+                size_t cur = 0;
+                const char *pref = app_i18n_current_pref();
+                for (size_t i = 0; i < lang_count; i++) {
+                    if (strcasecmp(lang_opts[i], pref) == 0) { cur = i; break; }
+                }
+                size_t next = (cur + lang_count + (size_t)(dir > 0 ? 1 : -1)) % lang_count;
+                dispatch(UI_SET_LANG, 0, lang_opts[next], st, user_ctx);
+                lang_count = app_i18n_get_options(lang_opts, APP_I18N_MAX_OPTIONS);
+            } else if (cursor == SET_ROW_THEME && dir != 0) {
+                int next_th = (ui_c2d_get_theme() == UI_THEME_DARK) ? 1 : 0;
+                dispatch(UI_SET_THEME, next_th, NULL, st, user_ctx);
+            } else if (cursor == SET_ROW_FONT && (kDown & KEY_A)) {
+                dispatch(UI_SET_RELOAD_FONT, 0, NULL, st, user_ctx);
+            } else if (cursor >= SET_ROW_BAK0) {
+                int slot = cursor - SET_ROW_BAK0;
+                if (kDown & KEY_A) {
+                    dispatch(UI_SET_RESTORE_SLOT, slot, NULL, st, user_ctx);
+                    load_backup_infos(bak);
+                } else if (kDown & KEY_X) {
+                    dispatch(UI_SET_BACKUP_SLOT, slot, NULL, st, user_ctx);
+                    load_backup_infos(bak);
+                }
+            }
+        }
+    }
 }

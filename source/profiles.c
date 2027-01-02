@@ -257,6 +257,43 @@ bool profiles_has_non_ascii(const uint8_t *buf, size_t len) {
     return false;
 }
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool profiles_parse_pmk_hex(const char *hex, uint8_t out[32]) {
+    if (!hex || !out || strlen(hex) != 64) return false;
+    uint8_t tmp[32];
+    for (size_t i = 0; i < 32; i++) {
+        int hi = hex_nibble(hex[i * 2]);
+        int lo = hex_nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        tmp[i] = (uint8_t)((hi << 4) | lo);
+    }
+    memcpy(out, tmp, 32);
+    return true;
+}
+
+void profiles_format_pmk_hex(const uint8_t pmk[32], char out[65]) {
+    static const char k_hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < 32; i++) {
+        out[i * 2]     = k_hex[(pmk[i] >> 4) & 0x0FU];
+        out[i * 2 + 1] = k_hex[pmk[i] & 0x0FU];
+    }
+    out[64] = '\0';
+}
+
+bool profiles_pmk_is_zero(const uint8_t pmk[32]) {
+    if (!pmk) return true;
+    for (size_t i = 0; i < 32; i++) {
+        if (pmk[i] != 0) return false;
+    }
+    return true;
+}
+
 bool profiles_validate(const WifiProfile *p, char *err_buf, size_t err_sz) {
     if (!p) {
         set_err(err_buf, err_sz, TR(STR_ERR_PROFILE_NULL));
@@ -272,7 +309,7 @@ bool profiles_validate(const WifiProfile *p, char *err_buf, size_t err_sz) {
         return false;
     }
     if (wifi_security_is_wpa(p->security)) {
-        if (pass_len < 8) {
+        if (pass_len < 8 && !(p->has_pmk && !profiles_pmk_is_zero(p->pmk))) {
             set_err(err_buf, err_sz, TR(STR_ERR_WPA_MIN_LEN));
             return false;
         }
@@ -484,6 +521,12 @@ static bool parse_profile_object(const cJSON *obj, WifiProfile *out) {
         out->security = (out->password[0] == '\0') ? WIFI_SEC_OPEN : WIFI_SEC_WPA2_PSK_AES;
     }
 
+    const cJSON *j_pmk = cJSON_GetObjectItem(obj, "pmk_hex");
+    if (cJSON_IsString(j_pmk) && profiles_parse_pmk_hex(j_pmk->valuestring, out->pmk) &&
+        !profiles_pmk_is_zero(out->pmk)) {
+        out->has_pmk = true;
+    }
+
     const cJSON *j_dhcp = cJSON_GetObjectItem(obj, "dhcp");
     out->dhcp = cJSON_IsBool(j_dhcp) ? cJSON_IsTrue(j_dhcp) : true;
 
@@ -547,7 +590,7 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
         set_err(err_buf, err_sz, TR(STR_ERR_JSON_BUILD_OOM));
         return false;
     }
-    cJSON_AddNumberToObject(root, "version", 3);
+    cJSON_AddNumberToObject(root, "version", 4);
     cJSON_AddItemToObject(root, "profiles", arr);
 
     for (size_t i = 0; i < list->count; i++) {
@@ -561,6 +604,12 @@ bool profiles_save_file(const WifiProfileList *list, const char *path,
         cJSON_AddStringToObject(obj, "ssid", (const char *)p->ssid);
         cJSON_AddStringToObject(obj, "security", wifi_security_to_string(p->security));
         cJSON_AddStringToObject(obj, "password", p->password);
+        if (wifi_security_is_wpa(p->security) && p->has_pmk && !profiles_pmk_is_zero(p->pmk) &&
+            strlen(p->password) < 8) {
+            char pmk_hex[65];
+            profiles_format_pmk_hex(p->pmk, pmk_hex);
+            cJSON_AddStringToObject(obj, "pmk_hex", pmk_hex);
+        }
         cJSON_AddBoolToObject(obj, "dhcp", p->dhcp);
         cJSON_AddBoolToObject(obj, "auto_dns", p->auto_dns);
 

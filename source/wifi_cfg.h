@@ -173,6 +173,7 @@ Result wifi_cfgi_update_savegame(void);
 Result wifi_slot_read(int slot_idx, WifiSlotBlock *out_slot);
 Result wifi_slot_write_raw(int slot_idx, const WifiSlotBlock *slot);
 bool   wifi_slot_backup_exists(int slot_idx);
+bool   wifi_slot_peek_backup(int slot_idx, bool *out_occupied, char *out_ssid, size_t ssid_sz);
 Result wifi_slot_backup(int slot_idx, bool overwrite, bool *out_created);
 Result wifi_slot_restore(int slot_idx);
 Result wifi_slot_apply_and_commit(int slot_idx, const WifiProfile *profile);

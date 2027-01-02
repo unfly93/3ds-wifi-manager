@@ -108,7 +108,13 @@ static int ev_move_cyclic(EntryVec *v, int idx, int dir) {
 static bool profile_equal(const WifiProfile *a, const WifiProfile *b) {
     if (a->ssid_len != b->ssid_len || memcmp(a->ssid, b->ssid, a->ssid_len) != 0) return false;
     if (a->security != b->security) return false;
-    if (a->security != WIFI_SEC_OPEN && strcmp(a->password, b->password) != 0) return false;
+    if (a->security != WIFI_SEC_OPEN) {
+        if (strcmp(a->password, b->password) != 0) return false;
+        if (wifi_security_is_wpa(a->security) && strlen(a->password) < 8) {
+            if (a->has_pmk != b->has_pmk) return false;
+            if (a->has_pmk && memcmp(a->pmk, b->pmk, sizeof(a->pmk)) != 0) return false;
+        }
+    }
     if (a->dhcp != b->dhcp) return false;
     if (!a->dhcp && (memcmp(a->ip, b->ip, 4) != 0 ||
                      memcmp(a->subnet, b->subnet, 4) != 0 ||
@@ -267,11 +273,12 @@ static bool commit_layout(AppCtx *ctx, int *out_written) {
         return false;
     }
 
-    /* Pre-check: a WPA entry without a usable plaintext password (e.g. WPS-provisioned slot)
-     * cannot be re-derived into a PMK, so refuse to move it instead of corrupting it. */
+    /* Pre-check: a WPA entry without either a plaintext password or a preserved raw PMK
+     * cannot be written to NAND safely, so refuse to move it instead of corrupting it. */
     for (int i = 0; i < WIFI_SLOT_COUNT && i < n; i++) {
         const WifiProfile *p = &ctx->ev.items[i].profile;
-        if (slot_differs(ctx, i, p) && wifi_security_is_wpa(p->security) && strlen(p->password) < 8) {
+        if (slot_differs(ctx, i, p) && wifi_security_is_wpa(p->security) &&
+            strlen(p->password) < 8 && !(p->has_pmk && !profiles_pmk_is_zero(p->pmk))) {
             ui_log(UI_LOG_ERR, TR(STR_LOG_WPS_NO_PASS), (const char *)p->ssid);
             return false;
         }
@@ -545,19 +552,35 @@ static void action_confirm_move(AppCtx *ctx) {
     }
 }
 
-static void action_cycle_lang(void) {
-    if (!app_i18n_cycle_next()) return;
-    ui_reload_font();
-    char label_buf[CTR_I18N_CODE_MAX];
-    const char *pref = app_i18n_current_pref();
-    if (strcasecmp(pref, "auto") == 0) {
-        const char *active_lbl = app_i18n_option_label(ctr_i18n_active_code(), label_buf, sizeof(label_buf));
-        ui_log(UI_LOG_OK, TR(STR_LOG_LANG_CHANGED_AUTO), active_lbl);
-    } else {
-        const char *lbl = app_i18n_option_label(pref, label_buf, sizeof(label_buf));
-        ui_log(UI_LOG_OK, TR(STR_LOG_LANG_CHANGED), lbl);
+static void rebuild_nand_entries_in_vec(AppCtx *ctx) {
+    wifi_slots_load_all(ctx->slots);
+
+    EntryVec next;
+    ev_init(&next);
+    for (int s = 0; s < WIFI_SLOT_COUNT; s++) {
+        if (ctx->slots[s].occupied) {
+            ev_push(&next, &ctx->slots[s].profile, s);
+        }
     }
-    ui_log(UI_LOG_INFO, TR(STR_LOG_FONT_LOADED), ui_font_source_label(), ctr_i18n_active_code());
+    for (int i = 0; i < ctx->ev.count; i++) {
+        if (ctx->ev.items[i].slot < 0) {
+            ev_push(&next, &ctx->ev.items[i].profile, -1);
+        }
+    }
+    ev_free(&ctx->ev);
+    ctx->ev = next;
+    clamp_selected(ctx);
+}
+
+static void refresh_state_cards(const AppCtx *ctx, UiMainState *st) {
+    if (!ctx || !st) return;
+    st->entries  = ctx->ev.items;
+    st->count    = ctx->ev.count;
+    st->selected = ctx->selected;
+    for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+        st->cards[i]        = ctx->slots[i].occupied ? &ctx->slots[i].profile : NULL;
+        st->card_changed[i] = false;
+    }
 }
 
 static void action_toggle_theme(void) {
@@ -565,6 +588,103 @@ static void action_toggle_theme(void) {
     ui_set_theme((int)next);
     ui_log(UI_LOG_OK, TR(STR_LOG_THEME_CHANGED),
            TR(next == APP_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK));
+}
+
+static void on_settings_dispatch(UiSettingsOp op, int arg_int, const char *arg_str,
+                                 UiMainState *st, void *user_ctx) {
+    AppCtx *ctx = (AppCtx *)user_ctx;
+    if (!ctx) return;
+
+    switch (op) {
+        case UI_SET_LANG: {
+            if (!arg_str || !arg_str[0]) return;
+            app_i18n_set_pref(arg_str);
+            ui_reload_font();
+            char label_buf[CTR_I18N_CODE_MAX];
+            const char *pref = app_i18n_current_pref();
+            if (strcasecmp(pref, "auto") == 0) {
+                const char *active_lbl = app_i18n_option_label(ctr_i18n_active_code(), label_buf, sizeof(label_buf));
+                ui_log(UI_LOG_OK, TR(STR_LOG_LANG_CHANGED_AUTO), active_lbl);
+            } else {
+                const char *lbl = app_i18n_option_label(pref, label_buf, sizeof(label_buf));
+                ui_log(UI_LOG_OK, TR(STR_LOG_LANG_CHANGED), lbl);
+            }
+            ui_log(UI_LOG_INFO, TR(STR_LOG_FONT_LOADED), ui_font_source_label(), ctr_i18n_active_code());
+            break;
+        }
+
+        case UI_SET_THEME: {
+            AppThemeId th = (arg_int == 1) ? APP_THEME_LIGHT : APP_THEME_DARK;
+            app_settings_set_theme(th);
+            ui_set_theme((int)th);
+            ui_log(UI_LOG_OK, TR(STR_LOG_THEME_CHANGED),
+                   TR(th == APP_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK));
+            break;
+        }
+
+        case UI_SET_RELOAD_FONT:
+            ui_reload_font();
+            ui_log(UI_LOG_INFO, TR(STR_LOG_FONT_LOADED), ui_font_source_label(), ctr_i18n_active_code());
+            break;
+
+        case UI_SET_RESTORE_SLOT: {
+            int slot = arg_int;
+            if (slot < 0 || slot >= WIFI_SLOT_COUNT) return;
+            if (!wifi_cfg_is_ready()) {
+                ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_CFG_UNAVAIL_WRITE));
+                return;
+            }
+            bool bak_occ = false;
+            char bak_ssid[WIFI_MAX_SSID_LEN + 1] = {0};
+            if (!wifi_slot_peek_backup(slot, &bak_occ, bak_ssid, sizeof(bak_ssid))) {
+                ui_log(UI_LOG_WARN, TR(STR_LOG_RESTORE_NO_FILE), slot + 1);
+                return;
+            }
+            char l1[112], l2[112];
+            snprintf(l1, sizeof(l1), TR(STR_CONFIRM_RESTORE_L1),
+                     slot + 1, bak_occ ? bak_ssid : TR(STR_SET_BAK_EMPTY));
+            snprintf(l2, sizeof(l2), TR(STR_CONFIRM_RESTORE_L2), slot + 1);
+            if (!ui_confirm(st, TR(STR_CONFIRM_RESTORE_TITLE), l1, l2, true)) {
+                return;
+            }
+            Result r = wifi_slot_restore(slot);
+            if (R_SUCCEEDED(r)) {
+                rebuild_nand_entries_in_vec(ctx);
+                refresh_state_cards(ctx, st);
+                ui_log(UI_LOG_OK, TR(STR_LOG_RESTORE_OK), slot + 1);
+            } else {
+                ui_log(UI_LOG_ERR, TR(STR_LOG_RESTORE_FAIL), slot + 1, (unsigned long)r);
+            }
+            break;
+        }
+
+        case UI_SET_BACKUP_SLOT: {
+            int slot = arg_int;
+            if (slot < 0 || slot >= WIFI_SLOT_COUNT) return;
+            if (!wifi_cfg_is_ready()) {
+                ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_CFG_UNAVAIL_WRITE));
+                return;
+            }
+            const char *cur_ssid = ctx->slots[slot].occupied
+                                       ? (const char *)ctx->slots[slot].profile.ssid
+                                       : TR(STR_SET_BAK_EMPTY);
+            char l1[112], l2[112];
+            snprintf(l1, sizeof(l1), TR(STR_CONFIRM_BACKUP_L1), slot + 1);
+            snprintf(l2, sizeof(l2), TR(STR_CONFIRM_BACKUP_L2), slot + 1, cur_ssid);
+            if (!ui_confirm(st, TR(STR_CONFIRM_BACKUP_TITLE), l1, l2, false)) {
+                return;
+            }
+            Result r = wifi_slot_backup(slot, true, NULL);
+            if (R_SUCCEEDED(r)) {
+                wifi_slots_load_all(ctx->slots);
+                refresh_state_cards(ctx, st);
+                ui_log(UI_LOG_OK, TR(STR_LOG_BACKUP_UPDATED), slot + 1);
+            } else {
+                ui_log(UI_LOG_ERR, TR(STR_LOG_BACKUP_FAIL), slot + 1, (unsigned long)r);
+            }
+            break;
+        }
+    }
 }
 
 /* Dispatch handler for dedicated Quick DNS screen */
@@ -768,9 +888,11 @@ int main(int argc, char **argv) {
                         sync_entries_from_slots(&ctx);
                         break;
                     }
-                    case UI_ACT_LANG:
-                        action_cycle_lang();
+                    case UI_ACT_SETTINGS: {
+                        UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
+                        ui_run_settings_screen(&st, on_settings_dispatch, &ctx);
                         break;
+                    }
                     case UI_ACT_THEME:
                         action_toggle_theme();
                         break;

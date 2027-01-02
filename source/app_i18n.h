@@ -20,6 +20,7 @@ typedef enum {
 
 void        app_i18n_init(void);
 void        app_i18n_apply(const char *pref_lang);
+void        app_i18n_set_pref(const char *pref_lang);
 const char *app_i18n_current_pref(void);
 size_t      app_i18n_get_options(char out_codes[][CTR_I18N_CODE_MAX], size_t max_codes);
 const char *app_i18n_option_label(const char *code, char *buf, size_t cap);

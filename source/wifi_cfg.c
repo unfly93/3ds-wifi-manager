@@ -97,11 +97,17 @@ bool wifi_slot_apply_profile(WifiSlotBlock *slot, const WifiProfile *profile, Wi
         memcpy(slot->primary.passphrase, profile->password, pass_len);
     }
 
-    /* Derive 32-byte WPA/WPA2 PMK via PBKDF2-HMAC-SHA1 (4096 iterations, raw UTF-8 SSID salt) */
+    /* Derive 32-byte WPA/WPA2 PMK via PBKDF2-HMAC-SHA1, or preserve raw WPS PMK when plaintext is absent */
     if (wifi_security_is_wpa(profile->security)) {
-        if (!wifi_derive_pmk((const uint8_t *)profile->password, pass_len,
-                             profile->ssid, profile->ssid_len,
-                             slot->primary.pmk)) {
+        if (pass_len >= 8) {
+            if (!wifi_derive_pmk((const uint8_t *)profile->password, pass_len,
+                                 profile->ssid, profile->ssid_len,
+                                 slot->primary.pmk)) {
+                return false;
+            }
+        } else if (profile->has_pmk && !profiles_pmk_is_zero(profile->pmk)) {
+            memcpy(slot->primary.pmk, profile->pmk, sizeof(slot->primary.pmk));
+        } else {
             return false;
         }
     } else {
@@ -252,6 +258,14 @@ bool wifi_slot_extract_profile(const WifiSlotBlock *slot, WifiProfile *out_profi
     }
     memcpy(out_profile->password, net->passphrase, plen);
     out_profile->password[plen] = '\0';
+
+    if (wifi_security_is_wpa(out_profile->security) && !profiles_pmk_is_zero(net->pmk)) {
+        memcpy(out_profile->pmk, net->pmk, sizeof(out_profile->pmk));
+        out_profile->has_pmk = true;
+    } else {
+        memset(out_profile->pmk, 0, sizeof(out_profile->pmk));
+        out_profile->has_pmk = false;
+    }
 
     out_profile->dhcp     = (slot->auto_ip != 0);
     out_profile->auto_dns = (slot->auto_dns != 0);
@@ -627,6 +641,28 @@ bool wifi_slot_backup_exists(int slot_idx) {
     wifi_slot_backup_path(slot_idx, path, sizeof(path));
     struct stat st;
     return (stat(path, &st) == 0 && st.st_size == WIFI_SLOT_BLK_SIZE);
+}
+
+bool wifi_slot_peek_backup(int slot_idx, bool *out_occupied, char *out_ssid, size_t ssid_sz) {
+    if (out_occupied) *out_occupied = false;
+    if (out_ssid && ssid_sz > 0) out_ssid[0] = '\0';
+
+    char path[128];
+    wifi_slot_backup_path(slot_idx, path, sizeof(path));
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+
+    WifiSlotBlock slot;
+    size_t nread = fread(&slot, 1, sizeof(slot), fp);
+    fclose(fp);
+    if (nread != sizeof(slot)) return false;
+
+    WifiProfile p;
+    if (wifi_slot_extract_profile(&slot, &p)) {
+        if (out_occupied) *out_occupied = true;
+        if (out_ssid && ssid_sz > 0) snprintf(out_ssid, ssid_sz, "%s", (const char *)p.ssid);
+    }
+    return true;
 }
 
 Result wifi_slot_backup(int slot_idx, bool overwrite, bool *out_created) {

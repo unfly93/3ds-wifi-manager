@@ -18,13 +18,13 @@ typedef enum {
 } UiLogLevel;
 
 typedef enum {
-    UI_ACT_NONE  = 0,
-    UI_ACT_NEW   = 1, /* [+ New] */
-    UI_ACT_COPY  = 2, /* [Copy] */
-    UI_ACT_DNS   = 3, /* [DNS] */
-    UI_ACT_ROW   = 4, /* Tapped a row in the unified list; *out_row_idx holds its index */
-    UI_ACT_LANG  = 5, /* Language switcher button */
-    UI_ACT_THEME = 6  /* Dark / Light theme pill in bottom list header */
+    UI_ACT_NONE     = 0,
+    UI_ACT_NEW      = 1, /* [+ New] */
+    UI_ACT_COPY     = 2, /* [Copy] */
+    UI_ACT_DNS      = 3, /* [DNS] */
+    UI_ACT_ROW      = 4, /* Tapped a row in the unified list; *out_row_idx holds its index */
+    UI_ACT_SETTINGS = 5, /* [Settings] button */
+    UI_ACT_THEME    = 6  /* Dark / Light theme pill in bottom list header */
 } UiTouchAction;
 
 /* Actions dispatched from the dedicated Quick DNS screen */
@@ -33,6 +33,15 @@ typedef enum {
     UI_DNS_ADD   = 2,
     UI_DNS_DEL   = 3
 } UiDnsOp;
+
+/* Actions dispatched from the dedicated Settings screen */
+typedef enum {
+    UI_SET_LANG         = 1, /* arg_str = language code ("auto" / "en" / "zh-CN" / ...) */
+    UI_SET_THEME        = 2, /* arg_int = 0 dark / 1 light */
+    UI_SET_RELOAD_FONT  = 3,
+    UI_SET_BACKUP_SLOT  = 4, /* arg_int = 0..2 */
+    UI_SET_RESTORE_SLOT = 5  /* arg_int = 0..2 */
+} UiSettingsOp;
 
 /* One row of the unified, always-compact Wi-Fi list. */
 typedef struct {
@@ -58,6 +67,8 @@ typedef struct {
 #define WIFI_DEBUG_LOG_PATH "sdmc:/3ds/wifi-manager/debug.log"
 
 typedef void (*UiDnsDispatchFn)(UiDnsOp op, int scope, int preset_idx, void *user_ctx);
+typedef void (*UiSettingsDispatchFn)(UiSettingsOp op, int arg_int, const char *arg_str,
+                                     UiMainState *st, void *user_ctx);
 
 void        ui_init(bool mcu_ready);
 void        ui_exit(void);
@@ -103,6 +114,11 @@ void ui_run_dns_screen(UiMainState *st,
                        int initial_scope,
                        UiDnsDispatchFn dispatch,
                        void *user_ctx);
+
+/* Dedicated Settings screen (Language / Theme / Font Diagnostics / Slot Backups). */
+void ui_run_settings_screen(UiMainState *st,
+                            UiSettingsDispatchFn dispatch,
+                            void *user_ctx);
 
 /* Prompt user to create a new custom DNS preset via swkbd. */
 bool ui_prompt_new_dns_preset(const UiMainState *st, DnsPreset *out_preset);

@@ -36,6 +36,8 @@ typedef struct {
     uint8_t      ssid_len;                        /* Exact byte length 1..32 */
     WifiSecurity security;                        /* Encryption enum */
     char         password[WIFI_MAX_PASS_LEN + 1]; /* Plaintext key/passphrase (0..64 bytes) */
+    bool         has_pmk;                         /* true if raw 32-byte WPA/WPA2 PMK is preserved (e.g. WPS) */
+    uint8_t      pmk[32];                         /* Raw 32-byte precomputed WPA/WPA2 PMK */
 
     /* IPv4 & DNS */
     bool         dhcp;                            /* true = auto IP via DHCP */
@@ -119,5 +121,8 @@ bool profiles_parse_ipv4(const char *str, uint8_t out[4]);
 void profiles_format_ipv4(const uint8_t ip[4], char out[16]);
 bool profiles_ipv4_is_zero(const uint8_t ip[4]);
 bool profiles_has_non_ascii(const uint8_t *buf, size_t len);
+bool profiles_parse_pmk_hex(const char *hex, uint8_t out[32]);
+void profiles_format_pmk_hex(const uint8_t pmk[32], char out[65]);
+bool profiles_pmk_is_zero(const uint8_t pmk[32]);
 
 #endif /* PROFILES_H */

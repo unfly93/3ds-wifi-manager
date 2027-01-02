@@ -124,6 +124,11 @@ void app_i18n_apply(const char *pref_lang) {
     }
 }
 
+void app_i18n_set_pref(const char *pref_lang) {
+    app_i18n_apply(pref_lang);
+    save_settings_to_disk();
+}
+
 const char *app_i18n_current_pref(void) {
     return s_pref_lang;
 }

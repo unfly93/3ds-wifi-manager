@@ -50,7 +50,7 @@ all: $(OUTPUT)/$(TARGET).3dsx cia
 
 3dsx: $(OUTPUT)/$(TARGET).3dsx
 
-$(eval $(call ctr_i18n_codegen,locales,$(I18N_IDS_H),$(I18N_DATA_C),STR_,en zh-CN,g_app_i18n_table))
+$(eval $(call ctr_i18n_codegen,locales,$(I18N_IDS_H),$(I18N_DATA_C),STR_,en zh-CN zh-TW ja,g_app_i18n_table))
 
 check-i18n:
 	$(CTR_I18N_PYTHON) $(CTR_I18N_GEN) --locales-dir locales --check
