@@ -8,10 +8,12 @@
 
 static char       s_pref_lang[CTR_I18N_CODE_MAX] = "auto";
 static AppThemeId s_theme                        = APP_THEME_DARK;
+static bool       s_auto_probe                   = true;
 
 static void load_settings_from_disk(void) {
     snprintf(s_pref_lang, sizeof(s_pref_lang), "auto");
-    s_theme = APP_THEME_DARK;
+    s_theme      = APP_THEME_DARK;
+    s_auto_probe = true;
 
     FILE *fp = fopen(APP_I18N_SETTINGS_PATH, "rb");
     if (!fp) return;
@@ -54,6 +56,10 @@ static void load_settings_from_disk(void) {
     } else {
         s_theme = APP_THEME_DARK;
     }
+    const cJSON *j_probe = cJSON_GetObjectItem(root, "auto_probe");
+    if (cJSON_IsBool(j_probe)) {
+        s_auto_probe = cJSON_IsTrue(j_probe);
+    }
     cJSON_Delete(root);
 }
 
@@ -62,9 +68,10 @@ static bool save_settings_to_disk(void) {
 
     cJSON *root = cJSON_CreateObject();
     if (!root) return false;
-    cJSON_AddNumberToObject(root, "version", 2);
+    cJSON_AddNumberToObject(root, "version", 3);
     cJSON_AddStringToObject(root, "language", s_pref_lang[0] ? s_pref_lang : "auto");
     cJSON_AddStringToObject(root, "theme", (s_theme == APP_THEME_LIGHT) ? "light" : "dark");
+    cJSON_AddBoolToObject(root, "auto_probe", s_auto_probe);
 
     char *text = cJSON_Print(root);
     cJSON_Delete(root);
@@ -210,4 +217,13 @@ AppThemeId app_settings_toggle_theme(void) {
     s_theme = (s_theme == APP_THEME_DARK) ? APP_THEME_LIGHT : APP_THEME_DARK;
     save_settings_to_disk();
     return s_theme;
+}
+
+bool app_settings_get_auto_probe(void) {
+    return s_auto_probe;
+}
+
+void app_settings_set_auto_probe(bool enabled) {
+    s_auto_probe = enabled;
+    save_settings_to_disk();
 }

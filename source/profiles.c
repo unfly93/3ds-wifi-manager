@@ -257,6 +257,31 @@ bool profiles_has_non_ascii(const uint8_t *buf, size_t len) {
     return false;
 }
 
+static char ascii_lower(uint8_t c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+}
+
+static bool is_alnum_ascii(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+bool profiles_ssid_looks_5ghz(const uint8_t *ssid, size_t len) {
+    if (!ssid || len < 2) return false;
+    for (size_t i = 0; i + 1 < len; i++) {
+        if (ssid[i] == '5' && ascii_lower(ssid[i + 1]) == 'g') {
+            bool left_sep = (i == 0) || !is_alnum_ascii(ssid[i - 1]);
+            bool is_5ghz  = (i + 3 < len && ascii_lower(ssid[i + 2]) == 'h' && ascii_lower(ssid[i + 3]) == 'z');
+            bool right_ok = is_5ghz
+                                ? (i + 4 == len || !is_alnum_ascii(ssid[i + 4]))
+                                : (i + 2 == len || !is_alnum_ascii(ssid[i + 2]));
+            if (is_5ghz || (left_sep && right_ok)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static int hex_nibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -821,6 +846,179 @@ bool dns_presets_load_file(DnsPresetList *list, const char *path, bool create_de
     if (list->count == 0 && create_defaults_if_missing) {
         populate_default_dns_presets(list);
         dns_presets_save_file(list, path, err_buf, err_sz);
+    }
+    return true;
+}
+
+/* ============================================================================
+ * Proxy Presets Persistence (sdmc:/3ds/wifi-manager/proxy_presets.json)
+ * ============================================================================ */
+void proxy_list_init(ProxyPresetList *list) {
+    if (!list) return;
+    list->items    = NULL;
+    list->count    = 0;
+    list->capacity = 0;
+}
+
+void proxy_list_free(ProxyPresetList *list) {
+    if (!list) return;
+    free(list->items);
+    list->items    = NULL;
+    list->count    = 0;
+    list->capacity = 0;
+}
+
+bool proxy_list_add(ProxyPresetList *list, const ProxyPreset *preset) {
+    if (!list || !preset) return false;
+    if (list->count == list->capacity) {
+        size_t new_cap = list->capacity ? list->capacity * 2 : 8;
+        ProxyPreset *ni = (ProxyPreset *)realloc(list->items, new_cap * sizeof(ProxyPreset));
+        if (!ni) return false;
+        list->items    = ni;
+        list->capacity = new_cap;
+    }
+    list->items[list->count++] = *preset;
+    return true;
+}
+
+bool proxy_list_remove(ProxyPresetList *list, size_t index) {
+    if (!list || index >= list->count) return false;
+    if (index + 1 < list->count) {
+        memmove(&list->items[index], &list->items[index + 1],
+                (list->count - index - 1) * sizeof(ProxyPreset));
+    }
+    list->count--;
+    return true;
+}
+
+static void populate_default_proxy_presets(ProxyPresetList *list) {
+    ProxyPreset direct;
+    memset(&direct, 0, sizeof(direct));
+    snprintf(direct.name, sizeof(direct.name), "%s", TR(STR_PROXY_PRESET_DIRECT));
+    direct.proxy_enable = false;
+    direct.proxy_port   = 1;
+    proxy_list_add(list, &direct);
+
+    ProxyPreset local;
+    memset(&local, 0, sizeof(local));
+    snprintf(local.name, sizeof(local.name), "%s", TR(STR_PROXY_PRESET_LOCAL));
+    local.proxy_enable = true;
+    local.proxy_auth   = false;
+    local.proxy_port   = 7890;
+    snprintf(local.proxy_host, sizeof(local.proxy_host), "192.168.1.2");
+    proxy_list_add(list, &local);
+}
+
+bool proxy_presets_save_file(const ProxyPresetList *list, const char *path,
+                             char *err_buf, size_t err_sz) {
+    if (!list || !path) {
+        set_err(err_buf, err_sz, TR(STR_ERR_PROXY_SAVE_INVALID));
+        return false;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr  = cJSON_CreateArray();
+    if (!root || !arr) {
+        cJSON_Delete(root);
+        cJSON_Delete(arr);
+        return false;
+    }
+    cJSON_AddNumberToObject(root, "version", 1);
+    cJSON_AddItemToObject(root, "presets", arr);
+
+    for (size_t i = 0; i < list->count; i++) {
+        const ProxyPreset *pp = &list->items[i];
+        cJSON *obj = cJSON_CreateObject();
+        if (!obj) {
+            cJSON_Delete(root);
+            return false;
+        }
+        cJSON_AddStringToObject(obj, "name", pp->name);
+        cJSON_AddBoolToObject(obj, "proxy_enable", pp->proxy_enable);
+        if (pp->proxy_enable) {
+            cJSON_AddStringToObject(obj, "proxy_host", pp->proxy_host);
+            cJSON_AddNumberToObject(obj, "proxy_port", pp->proxy_port ? pp->proxy_port : WIFI_DEFAULT_PORT);
+            cJSON_AddBoolToObject(obj, "proxy_auth", pp->proxy_auth);
+            if (pp->proxy_auth) {
+                cJSON_AddStringToObject(obj, "proxy_user", pp->proxy_user);
+                cJSON_AddStringToObject(obj, "proxy_pass", pp->proxy_pass);
+            }
+        }
+        cJSON_AddItemToArray(arr, obj);
+    }
+
+    char *text = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (!text) return false;
+
+    bool ok = write_text_atomic(path, text, err_buf, err_sz);
+    free(text);
+    return ok;
+}
+
+bool proxy_presets_load_file(ProxyPresetList *list, const char *path, bool create_defaults_if_missing,
+                             char *err_buf, size_t err_sz) {
+    if (!list || !path) return false;
+    proxy_list_free(list);
+    proxy_list_init(list);
+
+    char *buf = read_entire_file(path, err_buf, err_sz);
+    if (!buf) {
+        if (create_defaults_if_missing) {
+            populate_default_proxy_presets(list);
+            return proxy_presets_save_file(list, path, err_buf, err_sz);
+        }
+        return false;
+    }
+
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    if (!root) {
+        set_err(err_buf, err_sz, TR(STR_ERR_PROXY_SYNTAX));
+        return false;
+    }
+
+    const cJSON *arr = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "presets");
+    if (!cJSON_IsArray(arr)) {
+        cJSON_Delete(root);
+        return false;
+    }
+
+    cJSON_ArrayForEach(elem, arr) {
+        if (!cJSON_IsObject(elem)) continue;
+        const cJSON *jn = cJSON_GetObjectItem(elem, "name");
+        if (!cJSON_IsString(jn) || jn->valuestring[0] == '\0') continue;
+
+        ProxyPreset pp;
+        memset(&pp, 0, sizeof(pp));
+        snprintf(pp.name, sizeof(pp.name), "%s", jn->valuestring);
+
+        const cJSON *je = cJSON_GetObjectItem(elem, "proxy_enable");
+        pp.proxy_enable = cJSON_IsBool(je) ? cJSON_IsTrue(je) : false;
+
+        if (pp.proxy_enable) {
+            const cJSON *jh = cJSON_GetObjectItem(elem, "proxy_host");
+            const cJSON *jp = cJSON_GetObjectItem(elem, "proxy_port");
+            const cJSON *ja = cJSON_GetObjectItem(elem, "proxy_auth");
+            const cJSON *ju = cJSON_GetObjectItem(elem, "proxy_user");
+            const cJSON *jw = cJSON_GetObjectItem(elem, "proxy_pass");
+            if (!cJSON_IsString(jh) || jh->valuestring[0] == '\0') continue;
+            snprintf(pp.proxy_host, sizeof(pp.proxy_host), "%s", jh->valuestring);
+            pp.proxy_port = (cJSON_IsNumber(jp) && jp->valueint >= 1 && jp->valueint <= 65535)
+                                ? (uint16_t)jp->valueint : WIFI_DEFAULT_PORT;
+            pp.proxy_auth = cJSON_IsBool(ja) ? cJSON_IsTrue(ja) : false;
+            if (cJSON_IsString(ju)) snprintf(pp.proxy_user, sizeof(pp.proxy_user), "%s", ju->valuestring);
+            if (cJSON_IsString(jw)) snprintf(pp.proxy_pass, sizeof(pp.proxy_pass), "%s", jw->valuestring);
+        } else {
+            pp.proxy_port = 1;
+        }
+        proxy_list_add(list, &pp);
+    }
+
+    cJSON_Delete(root);
+    if (list->count == 0 && create_defaults_if_missing) {
+        populate_default_proxy_presets(list);
+        proxy_presets_save_file(list, path, err_buf, err_sz);
     }
     return true;
 }

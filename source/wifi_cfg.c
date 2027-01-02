@@ -201,6 +201,36 @@ bool wifi_slot_apply_dns_only(WifiSlotBlock *slot, const DnsPreset *dns, WifiCrc
     return true;
 }
 
+bool wifi_slot_apply_proxy_only(WifiSlotBlock *slot, const ProxyPreset *proxy, WifiCrcMode crc_mode) {
+    if (!slot || !proxy) return false;
+    bool has_primary   = (slot->primary.is_set && slot->primary.ssid_len > 0);
+    bool has_secondary = (slot->secondary.is_set && slot->secondary.ssid_len > 0);
+    if (!has_primary && !has_secondary) return false;
+
+    memset(slot->proxy_host, 0, sizeof(slot->proxy_host));
+    memset(slot->proxy_user, 0, sizeof(slot->proxy_user));
+    memset(slot->proxy_pass, 0, sizeof(slot->proxy_pass));
+    if (proxy->proxy_enable && proxy->proxy_host[0] != '\0') {
+        slot->proxy_enable = 1;
+        slot->proxy_port   = proxy->proxy_port ? proxy->proxy_port : WIFI_DEFAULT_PORT;
+        snprintf(slot->proxy_host, sizeof(slot->proxy_host), "%s", proxy->proxy_host);
+        if (proxy->proxy_auth) {
+            slot->proxy_auth = 1;
+            snprintf(slot->proxy_user, sizeof(slot->proxy_user), "%s", proxy->proxy_user);
+            snprintf(slot->proxy_pass, sizeof(slot->proxy_pass), "%s", proxy->proxy_pass);
+        } else {
+            slot->proxy_auth = 0;
+        }
+    } else {
+        slot->proxy_enable = 0;
+        slot->proxy_auth   = 0;
+        slot->proxy_port   = 1;
+    }
+
+    slot_recompute_crc(slot, crc_mode);
+    return true;
+}
+
 void wifi_slot_clear_block(WifiSlotBlock *slot, WifiCrcMode crc_mode) {
     if (!slot) return;
     memset(&slot->primary, 0, sizeof(slot->primary));
@@ -525,6 +555,36 @@ static Result aci_sync_dns_to_slot(int slot_idx, const DnsPreset *dns) {
     if (R_FAILED(res = aci_cmd_u32(0x044A, dns->auto_dns ? 1U : 0U))) return res;
     if (R_FAILED(res = aci_cmd_set_staticbuf(0x0452, dns->auto_dns ? zero4 : dns->dns1, 4))) return res;
     if (R_FAILED(res = aci_cmd_set_staticbuf(0x0454, dns->auto_dns ? zero4 : dns->dns2, 4))) return res;
+    if (R_FAILED(res = aci_update_network_setting(slot))) return res;
+    return aci_flush_network_setting();
+}
+
+static Result aci_sync_proxy_to_slot(int slot_idx, const ProxyPreset *proxy) {
+    if (!s_aci_ready || !proxy || slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return -1;
+
+    u32 slot = (u32)slot_idx;
+    Result res = ACI_LoadNetworkSetting(slot);
+    if (R_FAILED(res)) return res;
+
+    bool use_proxy = (proxy->proxy_enable && proxy->proxy_host[0] != '\0');
+    char host[0x30], user[0x20], pass[0x20];
+    memset(host, 0, sizeof(host));
+    memset(user, 0, sizeof(user));
+    memset(pass, 0, sizeof(pass));
+    if (use_proxy) {
+        snprintf(host, sizeof(host), "%s", proxy->proxy_host);
+        if (proxy->proxy_auth) {
+            snprintf(user, sizeof(user), "%s", proxy->proxy_user);
+            snprintf(pass, sizeof(pass), "%s", proxy->proxy_pass);
+        }
+    }
+
+    if (R_FAILED(res = aci_cmd_u32(0x0460, use_proxy ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x0462, (use_proxy && proxy->proxy_auth) ? 1U : 0U))) return res;
+    if (R_FAILED(res = aci_cmd_u32(0x0464, use_proxy ? (u32)(proxy->proxy_port ? proxy->proxy_port : WIFI_DEFAULT_PORT) : 1U))) return res;
+    (void)aci_cmd_set_staticbuf(0x0466, host, sizeof(host));
+    (void)aci_cmd_set_staticbuf(0x0468, user, sizeof(user));
+    (void)aci_cmd_set_staticbuf(0x046A, pass, sizeof(pass));
     if (R_FAILED(res = aci_update_network_setting(slot))) return res;
     return aci_flush_network_setting();
 }
@@ -874,6 +934,62 @@ Result wifi_slots_apply_dns_all(const DnsPreset *dns, int *out_updated) {
     return need_cfg_flush ? wifi_cfgi_update_savegame() : 0;
 }
 
+Result wifi_slot_apply_proxy_commit(int slot_idx, const ProxyPreset *proxy) {
+    if (!proxy) return -1;
+
+    if (!wifi_slot_backup_exists(slot_idx)) {
+        Result bres = wifi_slot_backup(slot_idx, false, NULL);
+        if (R_FAILED(bres)) return bres;
+    }
+
+    WifiSlotBlock slot;
+    Result res = wifi_slot_read(slot_idx, &slot);
+    if (R_FAILED(res)) return res;
+
+    WifiCrcMode crc_mode = wifi_slot_detect_crc_mode(&slot);
+    if (!wifi_slot_apply_proxy_only(&slot, proxy, crc_mode)) {
+        return -6;
+    }
+
+    if (s_aci_ready && R_SUCCEEDED(aci_sync_proxy_to_slot(slot_idx, proxy))) {
+        return 0;
+    }
+    return wifi_slot_write_raw(slot_idx, &slot);
+}
+
+Result wifi_slots_apply_proxy_all(const ProxyPreset *proxy, int *out_updated) {
+    if (out_updated) *out_updated = 0;
+    if (!proxy) return -1;
+
+    int updated = 0;
+    bool need_cfg_flush = false;
+
+    for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
+        WifiSlotBlock slot;
+        if (R_FAILED(wifi_slot_read(i, &slot))) continue;
+        WifiCrcMode crc_mode = wifi_slot_detect_crc_mode(&slot);
+        if (!wifi_slot_apply_proxy_only(&slot, proxy, crc_mode)) continue;
+
+        if (!wifi_slot_backup_exists(i)) {
+            wifi_slot_backup(i, false, NULL);
+        }
+
+        if (s_aci_ready && R_SUCCEEDED(aci_sync_proxy_to_slot(i, proxy))) {
+            updated++;
+            continue;
+        }
+
+        Result wres = wifi_cfgi_set_blk8(WIFI_SLOT_BLK_SIZE, wifi_slot_blk_id(i), &slot);
+        if (R_FAILED(wres)) return wres;
+        need_cfg_flush = true;
+        updated++;
+    }
+
+    if (out_updated) *out_updated = updated;
+    if (updated == 0) return -6;
+    return need_cfg_flush ? wifi_cfgi_update_savegame() : 0;
+}
+
 Result wifi_slot_clear_commit(int slot_idx) {
     if (!wifi_slot_backup_exists(slot_idx)) {
         Result bres = wifi_slot_backup(slot_idx, false, NULL);
@@ -1098,6 +1214,33 @@ void wifi_net_query_status(WifiConnectReport *report) {
 static u8 ap_type_for_slot(int slot_idx) {
     if (slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) slot_idx = WIFI_DEFAULT_SLOT_IDX;
     return (u8)(1U << slot_idx);
+}
+
+Result wifi_net_disconnect(WifiConnectReport *report) {
+    if (!s_ac_ready) return -1;
+
+    u32 cur_status = 0;
+    ACU_GetStatus(&cur_status);
+    if (cur_status == 2) {
+        (void)acu_cancel_connect_async_ipc();
+    }
+
+    Handle close_ev = 0;
+    Result r = svcCreateEvent(&close_ev, RESET_ONESHOT);
+    if (R_FAILED(r)) return r;
+
+    r = acu_close_async_ipc(close_ev);
+    diag_log(0, true, "wifi_net_disconnect CloseAsync=%08lX", (unsigned long)r);
+    if (R_SUCCEEDED(r)) {
+        svcWaitSynchronization(close_ev, 2000000000LL);
+        svcSleepThread(200000000LL);
+    }
+    svcCloseHandle(close_ev);
+
+    if (report) {
+        wifi_net_query_status(report);
+    }
+    return r;
 }
 
 Result wifi_net_reconnect_slot(int slot_idx,

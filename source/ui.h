@@ -1,6 +1,7 @@
 #ifndef UI_H
 #define UI_H
 
+#include "net_probe.h"
 #include "profiles.h"
 #include "wifi_cfg.h"
 #include <stdbool.h>
@@ -27,11 +28,14 @@ typedef enum {
     UI_ACT_THEME    = 6  /* Dark / Light theme pill in bottom list header */
 } UiTouchAction;
 
-/* Actions dispatched from the dedicated Quick DNS screen */
+/* Actions dispatched from the dedicated Quick DNS / Proxy screen */
 typedef enum {
-    UI_DNS_APPLY = 1, /* scope: 0..2 = Slot 1..3, 3 = All configured slots */
-    UI_DNS_ADD   = 2,
-    UI_DNS_DEL   = 3
+    UI_DNS_APPLY   = 1, /* scope: 0..2 = Slot 1..3, 3 = All configured slots */
+    UI_DNS_ADD     = 2,
+    UI_DNS_DEL     = 3,
+    UI_PROXY_APPLY = 4,
+    UI_PROXY_ADD   = 5,
+    UI_PROXY_DEL   = 6
 } UiDnsOp;
 
 /* Actions dispatched from the dedicated Settings screen */
@@ -40,7 +44,8 @@ typedef enum {
     UI_SET_THEME        = 2, /* arg_int = 0 dark / 1 light */
     UI_SET_RELOAD_FONT  = 3,
     UI_SET_BACKUP_SLOT  = 4, /* arg_int = 0..2 */
-    UI_SET_RESTORE_SLOT = 5  /* arg_int = 0..2 */
+    UI_SET_RESTORE_SLOT = 5, /* arg_int = 0..2 */
+    UI_SET_AUTO_PROBE   = 6  /* arg_int = 0 off / 1 on */
 } UiSettingsOp;
 
 /* One row of the unified, always-compact Wi-Fi list. */
@@ -58,6 +63,7 @@ typedef struct {
     bool                     card_changed[WIFI_SLOT_COUNT]; /* preview differs from real NAND */
     int                      highlight_slot;    /* -1 none, 0..2 single slot, 3 = all */
     const WifiConnectReport *net;
+    const NetProbeResult    *probe;
     const char              *cfg_svc;
     bool                     aci_ready;
     const char              *busy_banner;
@@ -107,20 +113,22 @@ bool ui_run_profile_editor(WifiProfile *profile,
                            const DnsPresetList *dns_presets,
                            const char *cfg_svc);
 
-/* Dedicated Quick DNS Switcher screen (opened from [修改 DNS] button).
+/* Dedicated 2-tab Quick DNS & Proxy Switcher screen (opened from [DNS/Proxy] button).
  * initial_scope: 0..2 = single slot, 3 = all configured slots. */
-void ui_run_dns_screen(UiMainState *st,
-                       DnsPresetList *dns_presets,
-                       int initial_scope,
-                       UiDnsDispatchFn dispatch,
-                       void *user_ctx);
+void ui_run_net_tools_screen(UiMainState *st,
+                             DnsPresetList *dns_presets,
+                             ProxyPresetList *proxy_presets,
+                             int initial_scope,
+                             UiDnsDispatchFn dispatch,
+                             void *user_ctx);
 
-/* Dedicated Settings screen (Language / Theme / Font Diagnostics / Slot Backups). */
+/* Dedicated Settings screen (Language / Theme / Auto Probe / Font / Slot Backups). */
 void ui_run_settings_screen(UiMainState *st,
                             UiSettingsDispatchFn dispatch,
                             void *user_ctx);
 
-/* Prompt user to create a new custom DNS preset via swkbd. */
+/* Prompt user to create a new custom DNS or Proxy preset via swkbd. */
 bool ui_prompt_new_dns_preset(const UiMainState *st, DnsPreset *out_preset);
+bool ui_prompt_new_proxy_preset(const UiMainState *st, ProxyPreset *out_preset);
 
 #endif /* UI_H */

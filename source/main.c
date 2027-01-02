@@ -1,4 +1,5 @@
 #include "app_i18n.h"
+#include "net_probe.h"
 #include "profiles.h"
 #include "ui.h"
 #include "wifi_cfg.h"
@@ -27,8 +28,10 @@ typedef struct {
     int               snap_selected;
     bool              moving;
     DnsPresetList     dns_presets;
+    ProxyPresetList   proxy_presets;
     WifiSlotSummary   slots[WIFI_SLOT_COUNT]; /* real NAND snapshot */
     WifiConnectReport net;
+    NetProbeResult    probe;
     int               selected;
     u64               last_draw_ms;
     int               connecting_slot;
@@ -167,6 +170,7 @@ static UiMainState make_ui_state(const AppCtx *ctx, const char *busy_banner, flo
     }
 
     st.net           = &ctx->net;
+    st.probe         = &ctx->probe;
     st.cfg_svc       = wifi_cfg_service_name();
     st.aci_ready     = wifi_aci_is_ready();
     st.busy_banner   = busy_banner;
@@ -230,6 +234,15 @@ static void save_dns_with_log(const DnsPresetList *list) {
         ui_log(UI_LOG_OK, TR(STR_LOG_SAVED_DNS), (unsigned)list->count);
     } else {
         ui_log(UI_LOG_ERR, TR(STR_LOG_SAVE_DNS_FAIL), err);
+    }
+}
+
+static void save_proxy_with_log(const ProxyPresetList *list) {
+    char err[64] = {0};
+    if (proxy_presets_save_file(list, WIFI_PROXY_PATH, err, sizeof(err))) {
+        ui_log(UI_LOG_OK, TR(STR_LOG_SAVED_PROXY), (unsigned)list->count);
+    } else {
+        ui_log(UI_LOG_ERR, TR(STR_LOG_SAVE_PROXY_FAIL), err);
     }
 }
 
@@ -333,6 +346,39 @@ static bool commit_or_revert(AppCtx *ctx, const EntryVec *backup, int backup_sel
 /* Actions                                                                      */
 /* ---------------------------------------------------------------------------- */
 
+static void run_net_probe_and_log(AppCtx *ctx, int slot_idx) {
+    memset(&ctx->probe, 0, sizeof(ctx->probe));
+    if (!app_settings_get_auto_probe()) return;
+    if (slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT || !ctx->slots[slot_idx].occupied) return;
+
+    UiMainState st = make_ui_state(ctx, TR(STR_BANNER_PROBING), 0.72f);
+    ui_render_main_sync(&st);
+
+    net_probe_run(&ctx->slots[slot_idx].profile, &ctx->probe);
+    switch (ctx->probe.status) {
+        case NET_PROBE_OK:
+            ui_log(UI_LOG_OK, TR(STR_LOG_PROBE_OK), (unsigned long)ctx->probe.latency_ms);
+            break;
+        case NET_PROBE_PROXY_OK:
+            ui_log(UI_LOG_OK, TR(STR_LOG_PROBE_PROXY_OK), (unsigned long)ctx->probe.latency_ms);
+            break;
+        case NET_PROBE_DNS_FAIL:
+            ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_PROBE_DNS_FAIL));
+            break;
+        case NET_PROBE_TIMEOUT:
+            ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_PROBE_TIMEOUT));
+            break;
+        case NET_PROBE_REFUSED:
+            ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_PROBE_REFUSED));
+            break;
+        case NET_PROBE_PORTAL:
+            ui_log(UI_LOG_WARN, TR(STR_LOG_PROBE_PORTAL), ctx->probe.http_status);
+            break;
+        default:
+            break;
+    }
+}
+
 static void run_connect_slot(AppCtx *ctx, int slot_idx) {
     if (slot_idx < 0 || slot_idx >= WIFI_SLOT_COUNT) return;
     if (!ctx->slots[slot_idx].occupied) {
@@ -340,6 +386,7 @@ static void run_connect_slot(AppCtx *ctx, int slot_idx) {
         return;
     }
 
+    memset(&ctx->probe, 0, sizeof(ctx->probe));
     ctx->connecting_slot = slot_idx;
     ctx->last_draw_ms    = 0;
     Result conn_res = wifi_net_reconnect_slot(slot_idx, &ctx->net, on_connect_progress, ctx);
@@ -347,23 +394,41 @@ static void run_connect_slot(AppCtx *ctx, int slot_idx) {
         ui_log(UI_LOG_WARN, TR(STR_LOG_CONN_CANCELLED), slot_idx + 1);
     } else if (R_SUCCEEDED(conn_res) && ctx->net.connected) {
         ui_log(UI_LOG_OK, TR(STR_LOG_CONN_OK), slot_idx + 1, ctx->net.ip_str);
+        run_net_probe_and_log(ctx, slot_idx);
     } else {
         ui_log(UI_LOG_ERR, TR(STR_LOG_CONN_FAIL),
                slot_idx + 1, (unsigned long)conn_res,
                (unsigned long)ctx->net.last_error,
                (unsigned long)ctx->net.detail_error);
+        const char *hint = net_explain_error(conn_res, ctx->net.last_error, ctx->net.detail_error);
+        if (hint && hint[0]) {
+            ui_log(UI_LOG_WARN, "%s", hint);
+        }
     }
 }
 
-/* [Y] connect the highlighted entry if it lives in a NAND slot */
+/* [Y] connect the highlighted NAND slot, or disconnect if already connected to it */
 static void action_connect(AppCtx *ctx) {
     if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
         ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_LIST_EMPTY_ADD));
         return;
     }
-    int slot = ctx->ev.items[ctx->selected].slot;
+    const UiEntry *e = &ctx->ev.items[ctx->selected];
+    int slot = e->slot;
     if (slot < 0) {
         ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_MOVE_TO_SLOT_FIRST));
+        return;
+    }
+    if (ctx->net.connected && e->profile.ssid_len > 0 &&
+        ctx->net.active_ssid_len == e->profile.ssid_len &&
+        memcmp(ctx->net.active_ssid, e->profile.ssid, e->profile.ssid_len) == 0) {
+        Result r = wifi_net_disconnect(&ctx->net);
+        memset(&ctx->probe, 0, sizeof(ctx->probe));
+        if (R_SUCCEEDED(r)) {
+            ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_DISCONNECTED));
+        } else {
+            ui_log(UI_LOG_ERR, TR(STR_LOG_DISCONNECT_FAIL), (unsigned long)r);
+        }
         return;
     }
     run_connect_slot(ctx, slot);
@@ -392,14 +457,22 @@ static void action_edit(AppCtx *ctx) {
             ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_CFG_UNAVAIL_SAVE));
             return;
         }
-        Result r = wifi_slot_apply_and_commit(e->slot, &draft);
+        int saved_slot = e->slot;
+        Result r = wifi_slot_apply_and_commit(saved_slot, &draft);
         wifi_slots_load_all(ctx->slots);
         if (R_FAILED(r)) {
-            ui_log(UI_LOG_ERR, TR(STR_LOG_WRITEBACK_FAIL), e->slot + 1, (unsigned long)r);
+            ui_log(UI_LOG_ERR, TR(STR_LOG_WRITEBACK_FAIL), saved_slot + 1, (unsigned long)r);
             return;
         }
         e->profile = draft;
-        ui_log(UI_LOG_OK, TR(STR_LOG_SLOT_SAVED), e->slot + 1);
+        ui_log(UI_LOG_OK, TR(STR_LOG_SLOT_SAVED), saved_slot + 1);
+
+        char l1[112];
+        snprintf(l1, sizeof(l1), TR(STR_CONFIRM_RECONN_L1), saved_slot + 1, (const char *)draft.ssid);
+        UiMainState st = make_ui_state(ctx, NULL, 0.0f);
+        if (ui_confirm(&st, TR(STR_CONFIRM_RECONN_TITLE), l1, TR(STR_CONFIRM_RECONN_L2), false)) {
+            run_connect_slot(ctx, saved_slot);
+        }
     } else {
         e->profile = draft;
         save_sd_entries(ctx, true);
@@ -627,6 +700,13 @@ static void on_settings_dispatch(UiSettingsOp op, int arg_int, const char *arg_s
             ui_log(UI_LOG_INFO, TR(STR_LOG_FONT_LOADED), ui_font_source_label(), ctr_i18n_active_code());
             break;
 
+        case UI_SET_AUTO_PROBE: {
+            bool en = (arg_int != 0);
+            app_settings_set_auto_probe(en);
+            ui_log(UI_LOG_OK, TR(STR_LOG_PROBE_SETTING), en ? TR(STR_VAL_ENABLED) : TR(STR_VAL_DISABLED));
+            break;
+        }
+
         case UI_SET_RESTORE_SLOT: {
             int slot = arg_int;
             if (slot < 0 || slot >= WIFI_SLOT_COUNT) return;
@@ -753,6 +833,67 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
             }
             break;
         }
+
+        case UI_PROXY_APPLY: {
+            if (!wifi_cfg_is_ready()) {
+                ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_CFG_UNAVAIL_PROXY));
+                return;
+            }
+            if (preset_idx < 0 || preset_idx >= (int)ctx->proxy_presets.count) return;
+            const ProxyPreset *pp = &ctx->proxy_presets.items[preset_idx];
+
+            if (scope == 3) {
+                int cnt = 0;
+                Result r = wifi_slots_apply_proxy_all(pp, &cnt);
+                wifi_slots_load_all(ctx->slots);
+                sync_entries_from_slots(ctx);
+                if (R_SUCCEEDED(r)) {
+                    ui_log(UI_LOG_OK, TR(STR_LOG_PROXY_APPLIED_ALL), pp->name, cnt);
+                } else {
+                    ui_log(UI_LOG_ERR, TR(STR_LOG_PROXY_ALL_FAIL), (unsigned long)r);
+                }
+            } else {
+                Result r = wifi_slot_apply_proxy_commit(scope, pp);
+                wifi_slots_load_all(ctx->slots);
+                sync_entries_from_slots(ctx);
+                if (R_SUCCEEDED(r)) {
+                    ui_log(UI_LOG_OK, TR(STR_LOG_PROXY_APPLIED_ONE), scope + 1, pp->name);
+                } else if (r == -6) {
+                    ui_log(UI_LOG_WARN, TR(STR_LOG_PROXY_SLOT_EMPTY), scope + 1);
+                } else {
+                    ui_log(UI_LOG_ERR, TR(STR_LOG_PROXY_ONE_FAIL), scope + 1, (unsigned long)r);
+                }
+            }
+            break;
+        }
+
+        case UI_PROXY_ADD: {
+            ProxyPreset np;
+            UiMainState st = make_ui_state(ctx, NULL, 0.0f);
+            if (ui_prompt_new_proxy_preset(&st, &np)) {
+                if (proxy_list_add(&ctx->proxy_presets, &np)) {
+                    save_proxy_with_log(&ctx->proxy_presets);
+                }
+            }
+            break;
+        }
+
+        case UI_PROXY_DEL: {
+            if (preset_idx < 0 || preset_idx >= (int)ctx->proxy_presets.count) return;
+            if (ctx->proxy_presets.count <= 1) {
+                ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_PROXY_KEEP_ONE));
+                return;
+            }
+            char line1[96];
+            snprintf(line1, sizeof(line1), TR(STR_CONFIRM_DEL_PROXY_L1),
+                     ctx->proxy_presets.items[preset_idx].name);
+            UiMainState st = make_ui_state(ctx, NULL, 0.0f);
+            if (ui_confirm(&st, TR(STR_CONFIRM_DEL_PROXY_TITLE), line1, TR(STR_CONFIRM_DEL_PROXY_L2), true)) {
+                proxy_list_remove(&ctx->proxy_presets, (size_t)preset_idx);
+                save_proxy_with_log(&ctx->proxy_presets);
+            }
+            break;
+        }
     }
 }
 
@@ -787,6 +928,7 @@ int main(int argc, char **argv) {
     ev_init(&ctx.ev);
     ev_init(&ctx.snap);
     dns_list_init(&ctx.dns_presets);
+    proxy_list_init(&ctx.proxy_presets);
 
     /* 1. Initialize CFG service (cfg:i with automatic fallback to cfg:s) */
     Result cfg_res = wifi_cfg_init();
@@ -842,6 +984,7 @@ int main(int argc, char **argv) {
     profiles_list_free(&sd_list);
 
     dns_presets_load_file(&ctx.dns_presets, WIFI_DNS_PATH, true, err, sizeof(err));
+    proxy_presets_load_file(&ctx.proxy_presets, WIFI_PROXY_PATH, true, err, sizeof(err));
     ctx.selected = 0;
 
     u64 last_status_poll = osGetTime();
@@ -883,7 +1026,8 @@ int main(int argc, char **argv) {
                         int scope = (ctx.selected >= 0 && ctx.selected < ctx.ev.count &&
                                      ctx.ev.items[ctx.selected].slot >= 0)
                                         ? ctx.ev.items[ctx.selected].slot : 3;
-                        ui_run_dns_screen(&st, &ctx.dns_presets, scope, on_dns_dispatch, &ctx);
+                        ui_run_net_tools_screen(&st, &ctx.dns_presets, &ctx.proxy_presets,
+                                                scope, on_dns_dispatch, &ctx);
                         wifi_slots_load_all(ctx.slots);
                         sync_entries_from_slots(&ctx);
                         break;
@@ -936,6 +1080,9 @@ int main(int argc, char **argv) {
         if (now - last_status_poll >= 3000ULL) {
             last_status_poll = now;
             wifi_net_query_status(&ctx.net);
+            if (!ctx.net.connected) {
+                memset(&ctx.probe, 0, sizeof(ctx.probe));
+            }
         }
 
         UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
@@ -945,6 +1092,7 @@ int main(int argc, char **argv) {
     ev_free(&ctx.ev);
     ev_free(&ctx.snap);
     dns_list_free(&ctx.dns_presets);
+    proxy_list_free(&ctx.proxy_presets);
     wifi_net_exit();
     wifi_cfg_exit();
     ui_exit();

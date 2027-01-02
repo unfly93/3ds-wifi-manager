@@ -94,7 +94,7 @@ void ui_log_init_file(void) {
 
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
-    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m2 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
+    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m3 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
             tm ? (tm->tm_year + 1900) : 0,
             tm ? (tm->tm_mon + 1)     : 0,
             tm ? tm->tm_mday          : 0,
@@ -179,14 +179,21 @@ static void draw_top_header_bar(const UiMainState *st) {
                       aci_ok ? th->green_bd  : (svc_ok ? th->amber_bd : th->red_bd),
                       th->badge_text, badge_txt);
 
-    /* Live online indicator + IP integrated directly into header bar */
+    /* Live online indicator + IP (+ probed latency ms) integrated into header bar */
     const WifiConnectReport *net = st ? st->net : NULL;
     bool online = (net != NULL && net->connected);
     ui_c2d_draw_wifi_bars(178, 6, net ? net->wifi_strength : 0, online);
     if (online) {
-        char ip_hdr[40];
-        snprintf(ip_hdr, sizeof(ip_hdr), "%s", net->ip_str);
-        ui_c2d_draw_line(196, 5, 110, UI_FONT_SM, th->topbar_chg, ip_hdr);
+        char ip_hdr[48];
+        if (st && st->probe &&
+            (st->probe->status == NET_PROBE_OK || st->probe->status == NET_PROBE_PROXY_OK)) {
+            snprintf(ip_hdr, sizeof(ip_hdr), "%s %lums",
+                     net->ip_str, (unsigned long)st->probe->latency_ms);
+            ui_c2d_draw_line(196, 6, 114, UI_FONT_XS, th->topbar_chg, ip_hdr);
+        } else {
+            snprintf(ip_hdr, sizeof(ip_hdr), "%s", net->ip_str);
+            ui_c2d_draw_line(196, 5, 110, UI_FONT_SM, th->topbar_chg, ip_hdr);
+        }
     } else {
         ui_c2d_draw_line(196, 5, 110, UI_FONT_SM, C2D_Color32(253, 224, 71, 255), TR(STR_STATUS_OFFLINE));
     }
@@ -307,6 +314,12 @@ static const UiEntry *selected_entry(const UiMainState *st) {
     return &st->entries[st->selected];
 }
 
+static bool is_entry_connected(const UiMainState *st, const UiEntry *e) {
+    if (!st || !st->net || !st->net->connected || !e || e->slot < 0) return false;
+    if (e->profile.ssid_len == 0 || st->net->active_ssid_len != e->profile.ssid_len) return false;
+    return memcmp(st->net->active_ssid, e->profile.ssid, e->profile.ssid_len) == 0;
+}
+
 static void draw_main_top(const UiMainState *st) {
     const UiTheme *th = ui_c2d_theme();
     draw_top_header_bar(st);
@@ -320,9 +333,10 @@ static void draw_main_top(const UiMainState *st) {
         const WifiProfile *p = &e->profile;
         bool is_utf8 = profiles_has_non_ascii(p->ssid, p->ssid_len);
 
-        /* Row 1 (y=35): Source / move-target badge + SSID + right badges */
+        /* Row 1 (y=35): Source / move-target badge + Live badge + SSID + right badges */
         char src_lbl[24];
         float badge_w = 48.0f;
+        bool is_live = (!st->moving && is_entry_connected(st, e));
         if (st->moving) {
             badge_w = 56.0f;
             if (st->selected < WIFI_SLOT_COUNT) {
@@ -339,6 +353,14 @@ static void draw_main_top(const UiMainState *st) {
                               th->badge_sd_text, TR(STR_BADGE_SD_BACKUP));
         }
 
+        float ssid_x = 18.0f + badge_w + 5.0f;
+        if (is_live) {
+            float lw = 38.0f;
+            ui_c2d_draw_badge(ssid_x, 35, lw, 16, th->svc_ok_bg, th->green_bd,
+                              th->badge_text, TR(STR_BADGE_CONNECTED));
+            ssid_x += lw + 5.0f;
+        }
+
         float rx = 382.0f;
         char blen[16];
         snprintf(blen, sizeof(blen), "%u/32B", (unsigned)p->ssid_len);
@@ -346,6 +368,10 @@ static void draw_main_top(const UiMainState *st) {
         rx -= bw;
         ui_c2d_draw_line(rx, 36, bw + 2, UI_FONT_XS, th->text_muted, blen);
 
+        if (profiles_ssid_looks_5ghz(p->ssid, p->ssid_len)) {
+            rx -= 34.0f;
+            ui_c2d_draw_badge(rx, 35, 30, 15, th->red_bg, th->red_bd, th->badge_text, TR(STR_BADGE_5GHZ_WARN));
+        }
         if (p->proxy_enable) {
             rx -= 44.0f;
             ui_c2d_draw_badge(rx, 35, 40, 15, th->amber_bg, th->amber_bd, th->badge_text, TR(STR_BADGE_PROXY));
@@ -356,7 +382,6 @@ static void draw_main_top(const UiMainState *st) {
                           is_utf8 ? th->badge_utf8_bd : th->badge_ascii_bd,
                           th->badge_text, is_utf8 ? "UTF-8" : "ASCII");
 
-        float ssid_x = 18.0f + badge_w + 6.0f;
         ui_c2d_draw_line(ssid_x, 36, rx - ssid_x - 6.0f, UI_FONT_MD, th->text_main, (const char *)p->ssid);
 
         /* Row 2 (y=55): Security + Plaintext Password / WPS PMK */
@@ -534,7 +559,13 @@ static void draw_main_bottom(const UiMainState *st) {
                 tx_limit = p_x - 4.0f;
             }
 
-            ui_c2d_draw_line(54, y + 4, tx_limit - 54.0f, UI_FONT_SM,
+            bool row_live = (!moving && is_entry_connected(st, e));
+            float name_x = 54.0f;
+            if (row_live) {
+                ui_c2d_fill_rect(53, y + 8, 5, 5, th->wifi_on);
+                name_x = 61.0f;
+            }
+            ui_c2d_draw_line(name_x, y + 4, tx_limit - name_x, UI_FONT_SM,
                              is_sel ? th->row_sel_text : th->text_main,
                              (const char *)p->ssid);
         }
@@ -563,7 +594,7 @@ static void draw_main_bottom(const UiMainState *st) {
     ui_c2d_draw_card(166, 186, 72, 28,
                      moving ? th->dim_bg : th->teal_bg, moving ? th->dim_bd : th->teal_bd);
     ui_c2d_draw_centered(166, 186, 72, 28, UI_FONT_SM,
-                         moving ? th->text_muted : th->badge_text, TR(STR_BTN_EDIT_DNS));
+                         moving ? th->text_muted : th->badge_text, TR(STR_BTN_NET_TOOLS));
 
     ui_c2d_draw_card(242, 186, 70, 28,
                      moving ? th->dim_bg : th->btn_bg, moving ? th->dim_bd : th->blue_bd);
@@ -788,26 +819,87 @@ bool ui_prompt_new_dns_preset(const UiMainState *st, DnsPreset *out_preset) {
     return true;
 }
 
+bool ui_prompt_new_proxy_preset(const UiMainState *st, ProxyPreset *out_preset) {
+    if (!out_preset) return false;
+    memset(out_preset, 0, sizeof(*out_preset));
+
+    char name[PROXY_MAX_NAME_LEN + 1] = {0};
+    if (!prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_NAME), "",
+                           name, sizeof(name), PROXY_MAX_NAME_LEN, false) || name[0] == '\0') {
+        flush_kbd_err_to_log();
+        return false;
+    }
+
+    char host[WIFI_MAX_PROXY_HOST + 1] = {0};
+    if (!prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_HOST), "",
+                           host, sizeof(host), WIFI_MAX_PROXY_HOST, false) || host[0] == '\0') {
+        flush_kbd_err_to_log();
+        return false;
+    }
+
+    char port_str[16] = {0};
+    uint16_t port = 7890;
+    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_PORT), "7890",
+                          port_str, sizeof(port_str), 5, true) && port_str[0] != '\0') {
+        long v = strtol(port_str, NULL, 10);
+        if (v < 1 || v > 65535) {
+            ui_log(UI_LOG_ERR, "%s", TR(STR_ERR_PROXY_PORT_RANGE));
+            return false;
+        }
+        port = (uint16_t)v;
+    }
+
+    char user[WIFI_MAX_PROXY_USER + 1] = {0};
+    char pass[WIFI_MAX_PROXY_PASS + 1] = {0};
+    bool has_auth = false;
+    if (prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_USER_OPT), "",
+                          user, sizeof(user), WIFI_MAX_PROXY_USER, false) && user[0] != '\0') {
+        has_auth = true;
+        (void)prompt_swkbd_utf8(TR(STR_KBD_HINT_PROXY_PASS), "",
+                                pass, sizeof(pass), WIFI_MAX_PROXY_PASS, false);
+    }
+
+    snprintf(out_preset->name, sizeof(out_preset->name), "%s", name);
+    snprintf(out_preset->proxy_host, sizeof(out_preset->proxy_host), "%s", host);
+    out_preset->proxy_enable = true;
+    out_preset->proxy_port   = port;
+    out_preset->proxy_auth   = has_auth;
+    if (has_auth) {
+        snprintf(out_preset->proxy_user, sizeof(out_preset->proxy_user), "%s", user);
+        snprintf(out_preset->proxy_pass, sizeof(out_preset->proxy_pass), "%s", pass);
+    }
+    (void)st;
+    return true;
+}
+
 /* ============================================================================
- * Dedicated Quick DNS Switcher Screen (opened from [DNS] button)
- * Scope (Slot 1/2/3/All) is chosen with Left/Right and shown on the top-screen slot cards.
+ * Dedicated 2-Tab Quick DNS & Proxy Switcher Screen (opened from [DNS/Proxy])
+ * L/R or tab tap switches between DNS & Proxy; Left/Right selects slot scope.
  * ============================================================================ */
-static void draw_dns_screens(const UiMainState *st,
-                             int dns_scope,
-                             int dns_cursor,
-                             const DnsPresetList *dns_presets) {
+#define NT_TAB_DNS   0
+#define NT_TAB_PROXY 1
+#define NT_LIST_ROWS 6
+
+static void draw_net_tools_screens(const UiMainState *st,
+                                   int tab,
+                                   int scope,
+                                   int cursor,
+                                   const DnsPresetList *dns_presets,
+                                   const ProxyPresetList *proxy_presets) {
     const UiTheme *th = ui_c2d_theme();
     ui_c2d_frame_begin();
 
     /* Top screen */
     ui_c2d_scene_top(th->top_bg);
-    draw_top_header_and_slots(st, dns_scope);
+    draw_top_header_and_slots(st, scope);
 
     ui_c2d_draw_card(10, 112, 380, 122, th->card_bg, th->card_bd);
-    ui_c2d_draw_line(18, 119, 364, UI_FONT_XS, th->text_info, TR(STR_DNS_HEADER_NOTE));
+    ui_c2d_draw_line(18, 119, 364, UI_FONT_XS, th->text_info,
+                     tab == NT_TAB_DNS ? TR(STR_DNS_HEADER_NOTE) : TR(STR_PROXY_HEADER_NOTE));
 
-    if (dns_presets && dns_presets->count > 0 && dns_cursor >= 0 && dns_cursor < (int)dns_presets->count) {
-        const DnsPreset *dp = &dns_presets->items[dns_cursor];
+    if (tab == NT_TAB_DNS && dns_presets && dns_presets->count > 0 &&
+        cursor >= 0 && cursor < (int)dns_presets->count) {
+        const DnsPreset *dp = &dns_presets->items[cursor];
         char l1[96], l2[96];
         snprintf(l1, sizeof(l1), TR(STR_DNS_SELECTED_PRESET), dp->name);
         ui_c2d_draw_line(18, 139, 364, UI_FONT_SM, th->text_main, l1);
@@ -820,30 +912,57 @@ static void draw_dns_screens(const UiMainState *st,
             snprintf(l2, sizeof(l2), TR(STR_DNS_DETAIL_MANUAL), b1, b2);
         }
         ui_c2d_draw_line(18, 157, 364, UI_FONT_SM, th->text_ok, l2);
-
-        char scope_txt[96];
-        if (dns_scope == 3) {
-            snprintf(scope_txt, sizeof(scope_txt), "%s", TR(STR_DNS_SCOPE_ALL));
+    } else if (tab == NT_TAB_PROXY && proxy_presets && proxy_presets->count > 0 &&
+               cursor >= 0 && cursor < (int)proxy_presets->count) {
+        const ProxyPreset *pp = &proxy_presets->items[cursor];
+        char l1[96], l2[112];
+        snprintf(l1, sizeof(l1), TR(STR_DNS_SELECTED_PRESET), pp->name);
+        ui_c2d_draw_line(18, 139, 364, UI_FONT_SM, th->text_main, l1);
+        if (!pp->proxy_enable) {
+            snprintf(l2, sizeof(l2), "%s", TR(STR_PROXY_DETAIL_DIRECT));
         } else {
-            snprintf(scope_txt, sizeof(scope_txt), TR(STR_DNS_SCOPE_ONE), dns_scope + 1);
+            snprintf(l2, sizeof(l2), TR(STR_PROXY_DETAIL_ADDR),
+                     pp->proxy_host, (unsigned)pp->proxy_port,
+                     pp->proxy_auth ? TR(STR_ED_VAL_PROXY_AUTH_ON) : TR(STR_ED_VAL_PROXY_AUTH_OFF));
         }
-        ui_c2d_draw_line(18, 177, 364, UI_FONT_SM, th->text_warn, scope_txt);
+        ui_c2d_draw_line(18, 157, 364, UI_FONT_SM, th->text_ok, l2);
     }
+
+    char scope_txt[96];
+    if (scope == 3) {
+        snprintf(scope_txt, sizeof(scope_txt), "%s", TR(STR_DNS_SCOPE_ALL));
+    } else {
+        snprintf(scope_txt, sizeof(scope_txt), TR(STR_DNS_SCOPE_ONE), scope + 1);
+    }
+    ui_c2d_draw_line(18, 177, 364, UI_FONT_SM, th->text_warn, scope_txt);
 
     draw_top_log_line();
 
-    /* Bottom screen */
+    /* Bottom screen: 2 tabs + 6-row preset list + Add/Back */
     ui_c2d_scene_bottom(th->bot_bg);
-    ui_c2d_draw_card(8, 8, 304, 172, th->card_bg, th->card_bd);
 
-    int total = dns_presets ? (int)dns_presets->count : 0;
-    int start = calc_scroll_start(dns_cursor, total, DNS_LIST_ROWS);
-    for (int r = 0; r < DNS_LIST_ROWS; r++) {
+    const char *nt_tabs[2] = { TR(STR_NET_TAB_DNS), TR(STR_NET_TAB_PROXY) };
+    for (int t = 0; t < 2; t++) {
+        float tx = 8.0f + t * 154.0f;
+        bool act = (t == tab);
+        ui_c2d_draw_card(tx, 6, 150, 22,
+                         act ? th->blue_bg : th->btn_bg,
+                         act ? th->blue_bd : th->btn_bd);
+        ui_c2d_draw_centered(tx, 6, 150, 22, UI_FONT_SM,
+                             act ? th->badge_text : th->text_sub, nt_tabs[t]);
+    }
+
+    ui_c2d_draw_card(8, 32, 304, 148, th->card_bg, th->card_bd);
+
+    int total = (tab == NT_TAB_DNS)
+                    ? (dns_presets ? (int)dns_presets->count : 0)
+                    : (proxy_presets ? (int)proxy_presets->count : 0);
+    int start = calc_scroll_start(cursor, total, NT_LIST_ROWS);
+    for (int r = 0; r < NT_LIST_ROWS; r++) {
         int idx = start + r;
         if (idx >= total) break;
-        float y = 13.0f + r * 23.0f;
-        bool sel = (idx == dns_cursor);
-        const DnsPreset *dp = &dns_presets->items[idx];
+        float y = 36.0f + r * 23.0f;
+        bool sel = (idx == cursor);
 
         if (sel) {
             ui_c2d_fill_rect(12, y, 296, 22, th->blue_bg);
@@ -852,47 +971,66 @@ static void draw_dns_screens(const UiMainState *st,
             ui_c2d_fill_rect(12, y, 296, 22, th->card_alt);
         }
 
-        ui_c2d_draw_line(18, y + 4, 158, UI_FONT_SM,
-                         sel ? th->row_sel_text : th->text_main, dp->name);
-
-        char ipinfo[36];
-        if (dp->auto_dns) {
-            snprintf(ipinfo, sizeof(ipinfo), "%s", TR(STR_VAL_AUTO));
+        const char *name = "";
+        char right_info[64] = {0};
+        if (tab == NT_TAB_DNS) {
+            const DnsPreset *dp = &dns_presets->items[idx];
+            name = dp->name;
+            if (dp->auto_dns) {
+                snprintf(right_info, sizeof(right_info), "%s", TR(STR_VAL_AUTO));
+            } else {
+                char d1[16];
+                profiles_format_ipv4(dp->dns1, d1);
+                snprintf(right_info, sizeof(right_info), "%s", d1);
+            }
         } else {
-            char d1[16];
-            profiles_format_ipv4(dp->dns1, d1);
-            snprintf(ipinfo, sizeof(ipinfo), "%s", d1);
+            const ProxyPreset *pp = &proxy_presets->items[idx];
+            name = pp->name;
+            if (!pp->proxy_enable) {
+                snprintf(right_info, sizeof(right_info), "%s", TR(STR_VAL_OFF));
+            } else {
+                snprintf(right_info, sizeof(right_info), "%s:%u", pp->proxy_host, (unsigned)pp->proxy_port);
+            }
         }
-        float iw = ui_c2d_measure_text(ipinfo, UI_FONT_SM);
-        ui_c2d_draw_line(302.0f - iw, y + 4, iw + 2.0f, UI_FONT_SM,
-                         sel ? th->row_sel_text : th->text_ok, ipinfo);
+
+        float iw = ui_c2d_measure_text(right_info, UI_FONT_XS);
+        if (iw > 120.0f) iw = 120.0f;
+        ui_c2d_draw_line(18, y + 4, 296.0f - iw - 14.0f, UI_FONT_SM,
+                         sel ? th->row_sel_text : th->text_main, name);
+        ui_c2d_draw_line(302.0f - iw, y + 5, iw + 2.0f, UI_FONT_XS,
+                         sel ? th->row_sel_text : th->text_ok, right_info);
     }
 
     ui_c2d_draw_card(8, 186, 148, 28, th->blue_bg, th->blue_bd);
-    ui_c2d_draw_centered(8, 186, 148, 28, UI_FONT_SM, th->badge_text, TR(STR_BTN_DNS_ADD));
+    ui_c2d_draw_centered(8, 186, 148, 28, UI_FONT_SM, th->badge_text,
+                         tab == NT_TAB_DNS ? TR(STR_BTN_DNS_ADD) : TR(STR_BTN_PROXY_ADD));
 
     ui_c2d_draw_card(164, 186, 148, 28, th->btn_bg, th->btn_bd);
     ui_c2d_draw_centered(164, 186, 148, 28, UI_FONT_SM, th->btn_text, TR(STR_BTN_BACK_MAIN));
 
-    ui_c2d_draw_centered(2, 219, 316, 17, UI_FONT_XS, th->text_muted, TR(STR_LEGEND_DNS));
+    ui_c2d_draw_centered(2, 219, 316, 17, UI_FONT_XS, th->text_muted, TR(STR_LEGEND_NET_TOOLS));
 
     ui_c2d_frame_end();
 }
 
-void ui_run_dns_screen(UiMainState *st,
-                       DnsPresetList *dns_presets,
-                       int initial_scope,
-                       UiDnsDispatchFn dispatch,
-                       void *user_ctx) {
-    int dns_scope  = (initial_scope >= 0 && initial_scope <= 3) ? initial_scope : 3;
-    int dns_cursor = 0;
+void ui_run_net_tools_screen(UiMainState *st,
+                             DnsPresetList *dns_presets,
+                             ProxyPresetList *proxy_presets,
+                             int initial_scope,
+                             UiDnsDispatchFn dispatch,
+                             void *user_ctx) {
+    int tab   = NT_TAB_DNS;
+    int scope = (initial_scope >= 0 && initial_scope <= 3) ? initial_scope : 3;
+    int cursors[2] = { 0, 0 };
 
     while (aptMainLoop()) {
-        if (dns_presets && dns_cursor >= (int)dns_presets->count && dns_presets->count > 0) {
-            dns_cursor = (int)dns_presets->count - 1;
-        }
+        int count = (tab == NT_TAB_DNS)
+                        ? (dns_presets ? (int)dns_presets->count : 0)
+                        : (proxy_presets ? (int)proxy_presets->count : 0);
+        if (count > 0 && cursors[tab] >= count) cursors[tab] = count - 1;
+        if (cursors[tab] < 0) cursors[tab] = 0;
 
-        draw_dns_screens(st, dns_scope, dns_cursor, dns_presets);
+        draw_net_tools_screens(st, tab, scope, cursors[tab], dns_presets, proxy_presets);
 
         hidScanInput();
         u32 kDown = hidKeysDown();
@@ -900,13 +1038,16 @@ void ui_run_dns_screen(UiMainState *st,
         if (kDown & KEY_TOUCH) {
             touchPosition tp;
             hidTouchRead(&tp);
-            if (tp.px >= 12 && tp.px <= 308 && tp.py >= 13 && tp.py < 13 + DNS_LIST_ROWS * 23 &&
-                dns_presets && dns_presets->count > 0) {
-                int start = calc_scroll_start(dns_cursor, (int)dns_presets->count, DNS_LIST_ROWS);
-                int tapped = start + (tp.py - 13) / 23;
-                if (tapped >= 0 && tapped < (int)dns_presets->count) {
-                    if (tapped == dns_cursor) kDown |= KEY_A;
-                    else dns_cursor = tapped;
+            if (tp.py >= 6 && tp.py <= 28) {
+                if (tp.px >= 8 && tp.px <= 158)        tab = NT_TAB_DNS;
+                else if (tp.px >= 162 && tp.px <= 312) tab = NT_TAB_PROXY;
+            } else if (tp.px >= 12 && tp.px <= 308 && tp.py >= 36 && tp.py < 36 + NT_LIST_ROWS * 23 &&
+                       count > 0) {
+                int start = calc_scroll_start(cursors[tab], count, NT_LIST_ROWS);
+                int tapped = start + (tp.py - 36) / 23;
+                if (tapped >= 0 && tapped < count) {
+                    if (tapped == cursors[tab]) kDown |= KEY_A;
+                    else cursors[tab] = tapped;
                 }
             } else if (tp.py >= 186 && tp.py <= 214) {
                 if (tp.px >= 8 && tp.px <= 156)        kDown |= KEY_X;
@@ -915,27 +1056,34 @@ void ui_run_dns_screen(UiMainState *st,
         }
 
         if (kDown & KEY_B) break;
+        if (kDown & (KEY_L | KEY_R)) {
+            tab = (tab == NT_TAB_DNS) ? NT_TAB_PROXY : NT_TAB_DNS;
+            continue;
+        }
 
         if (kDown & KEY_LEFT) {
-            dns_scope = (dns_scope + 3) % 4;
+            scope = (scope + 3) % 4;
         } else if (kDown & KEY_RIGHT) {
-            dns_scope = (dns_scope + 1) % 4;
-        } else if (dns_presets && dns_presets->count > 0) {
+            scope = (scope + 1) % 4;
+        } else if (count > 0) {
             if (kDown & KEY_UP) {
-                dns_cursor = (dns_cursor + (int)dns_presets->count - 1) % (int)dns_presets->count;
+                cursors[tab] = (cursors[tab] + count - 1) % count;
             } else if (kDown & KEY_DOWN) {
-                dns_cursor = (dns_cursor + 1) % (int)dns_presets->count;
+                cursors[tab] = (cursors[tab] + 1) % count;
             }
         }
 
         if (dispatch) {
-            if ((kDown & KEY_A) && dns_presets && dns_presets->count > 0) {
-                dispatch(UI_DNS_APPLY, dns_scope, dns_cursor, user_ctx);
+            if ((kDown & KEY_A) && count > 0) {
+                dispatch(tab == NT_TAB_DNS ? UI_DNS_APPLY : UI_PROXY_APPLY, scope, cursors[tab], user_ctx);
             } else if (kDown & KEY_X) {
-                dispatch(UI_DNS_ADD, dns_scope, dns_cursor, user_ctx);
-                if (dns_presets && dns_presets->count > 0) dns_cursor = (int)dns_presets->count - 1;
-            } else if ((kDown & KEY_SELECT) && dns_presets && dns_presets->count > 0) {
-                dispatch(UI_DNS_DEL, dns_scope, dns_cursor, user_ctx);
+                dispatch(tab == NT_TAB_DNS ? UI_DNS_ADD : UI_PROXY_ADD, scope, cursors[tab], user_ctx);
+                int new_cnt = (tab == NT_TAB_DNS)
+                                  ? (dns_presets ? (int)dns_presets->count : 0)
+                                  : (proxy_presets ? (int)proxy_presets->count : 0);
+                if (new_cnt > 0) cursors[tab] = new_cnt - 1;
+            } else if ((kDown & KEY_SELECT) && count > 0) {
+                dispatch(tab == NT_TAB_DNS ? UI_DNS_DEL : UI_PROXY_DEL, scope, cursors[tab], user_ctx);
             }
         }
     }
@@ -1051,11 +1199,15 @@ static void draw_editor_screens(const WifiProfile *p,
 
     ui_c2d_draw_line(18, 143, 364, UI_FONT_XS, th->text_ok, TR(STR_ED_TOP_SAVE_HINT));
 
+    bool warn_5g = profiles_ssid_looks_5ghz(p->ssid, p->ssid_len);
     ui_c2d_draw_card(10, 170, 380, 62, th->card_bg,
-                     (err_msg && err_msg[0]) ? th->red_bd : th->card_bd);
+                     (err_msg && err_msg[0]) ? th->red_bd : (warn_5g ? th->amber_bd : th->card_bd));
     if (err_msg && err_msg[0] != '\0') {
         ui_c2d_draw_line(18, 176, 364, UI_FONT_SM, th->text_err, TR(STR_ED_ERR_HEADER));
         ui_c2d_draw_text_wrapped(18, 194, 364, UI_FONT_XS, 15.0f, th->text_warn, err_msg);
+    } else if (warn_5g) {
+        ui_c2d_draw_line(18, 176, 364, UI_FONT_SM, th->text_warn, TR(STR_ED_WARN_5GHZ));
+        ui_c2d_draw_text_wrapped(18, 194, 364, UI_FONT_XS, 15.0f, th->text_sub, TR(STR_ED_HELP_TEXT));
     } else {
         ui_c2d_draw_text_wrapped(18, 176, 364, UI_FONT_XS, 16.0f, th->text_sub, TR(STR_ED_HELP_TEXT));
     }
@@ -1378,15 +1530,17 @@ bool ui_run_profile_editor(WifiProfile *profile,
 }
 
 /* ============================================================================
- * Dedicated Settings Screen (Language / Theme / Font Diagnostics / Slot Backups)
+ * Dedicated Settings Screen (Language / Theme / Auto Probe / Font / Slot Backups)
  * ============================================================================ */
 #define SET_ROW_LANG   0
 #define SET_ROW_THEME  1
-#define SET_ROW_FONT   2
-#define SET_ROW_BAK0   3
-#define SET_ROW_BAK1   4
-#define SET_ROW_BAK2   5
-#define SET_ROW_COUNT  6
+#define SET_ROW_PROBE  2
+#define SET_ROW_FONT   3
+#define SET_ROW_BAK0   4
+#define SET_ROW_BAK1   5
+#define SET_ROW_BAK2   6
+#define SET_ROW_COUNT  7
+#define SET_ROW_STEP   21
 
 typedef struct {
     bool exists;
@@ -1436,6 +1590,11 @@ static void draw_settings_screens(const UiMainState *st,
         snprintf(l1, sizeof(l1), TR(STR_SET_INFO_THEME_1), th_lbl);
         snprintf(l2, sizeof(l2), "%s", TR(STR_SET_INFO_THEME_2));
         snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_THEME_3));
+    } else if (cursor == SET_ROW_PROBE) {
+        bool ap = app_settings_get_auto_probe();
+        snprintf(l1, sizeof(l1), TR(STR_SET_INFO_PROBE_1), ap ? TR(STR_VAL_ENABLED) : TR(STR_VAL_DISABLED));
+        snprintf(l2, sizeof(l2), "%s", TR(STR_SET_INFO_PROBE_2));
+        snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_PROBE_3));
     } else if (cursor == SET_ROW_FONT) {
         bool ok = ui_c2d_font_supports_active();
         snprintf(l1, sizeof(l1), TR(STR_SET_INFO_FONT_1), font_source_full_label());
@@ -1460,7 +1619,7 @@ static void draw_settings_screens(const UiMainState *st,
 
     draw_top_log_card(10, 150, 380, 84, 4);
 
-    /* Bottom screen: Settings Card (6 fixed rows) + Action Buttons */
+    /* Bottom screen: Settings Card (7 fixed rows) + Action Buttons */
     ui_c2d_scene_bottom(th->bot_bg);
     ui_c2d_draw_card(8, 6, 304, 174, th->card_bg, th->card_bd);
     ui_c2d_fill_rect(9, 7, 302, 19, th->card_hdr_bg);
@@ -1468,14 +1627,14 @@ static void draw_settings_screens(const UiMainState *st,
     ui_c2d_draw_line(14, 9, 290, UI_FONT_XS, th->text_info, TR(STR_SET_TITLE));
 
     for (int r = 0; r < SET_ROW_COUNT; r++) {
-        float y = 29.0f + r * 24.0f;
+        float y = 29.0f + r * (float)SET_ROW_STEP;
         bool is_cur = (r == cursor);
 
         if (is_cur) {
-            ui_c2d_fill_rect(12, y, 296, 23, th->blue_bg);
-            ui_c2d_fill_rect(12, y, 3, 23, th->blue_bd);
+            ui_c2d_fill_rect(12, y, 296, 20, th->blue_bg);
+            ui_c2d_fill_rect(12, y, 3, 20, th->blue_bd);
         } else if (r & 1) {
-            ui_c2d_fill_rect(12, y, 296, 23, th->card_alt);
+            ui_c2d_fill_rect(12, y, 296, 20, th->card_alt);
         }
 
         if (r == SET_ROW_BAK0) {
@@ -1495,6 +1654,10 @@ static void draw_settings_screens(const UiMainState *st,
             snprintf(lbl, sizeof(lbl), "%s", TR(STR_SET_LBL_THEME));
             snprintf(val, sizeof(val), "< %s >",
                      TR(ui_c2d_get_theme() == UI_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK));
+        } else if (r == SET_ROW_PROBE) {
+            snprintf(lbl, sizeof(lbl), "%s", TR(STR_SET_LBL_AUTO_PROBE));
+            snprintf(val, sizeof(val), "< %s >",
+                     app_settings_get_auto_probe() ? TR(STR_VAL_ENABLED) : TR(STR_VAL_DISABLED));
         } else if (r == SET_ROW_FONT) {
             snprintf(lbl, sizeof(lbl), "%s", TR(STR_SET_LBL_FONT));
             snprintf(val, sizeof(val), "%s · %s",
@@ -1514,9 +1677,9 @@ static void draw_settings_screens(const UiMainState *st,
             }
         }
 
-        ui_c2d_draw_line(18, y + 4, 102, UI_FONT_SM,
+        ui_c2d_draw_line(18, y + 3, 102, UI_FONT_SM,
                          is_cur ? th->row_sel_text : th->text_sub, lbl);
-        ui_c2d_draw_line(124, y + 4, 180, UI_FONT_SM,
+        ui_c2d_draw_line(124, y + 3, 180, UI_FONT_SM,
                          is_cur ? th->row_sel_text : (dimmed ? th->text_muted : th->text_ok), val);
     }
 
@@ -1559,8 +1722,8 @@ void ui_run_settings_screen(UiMainState *st,
         if (kDown & KEY_TOUCH) {
             touchPosition tp;
             hidTouchRead(&tp);
-            if (tp.px >= 12 && tp.px <= 308 && tp.py >= 29 && tp.py < 29 + SET_ROW_COUNT * 24) {
-                int tapped = (tp.py - 29) / 24;
+            if (tp.px >= 12 && tp.px <= 308 && tp.py >= 29 && tp.py < 29 + SET_ROW_COUNT * SET_ROW_STEP) {
+                int tapped = (tp.py - 29) / SET_ROW_STEP;
                 if (tapped >= 0 && tapped < SET_ROW_COUNT) {
                     if (tapped == cursor) kDown |= KEY_A;
                     else cursor = tapped;
@@ -1591,6 +1754,9 @@ void ui_run_settings_screen(UiMainState *st,
             } else if (cursor == SET_ROW_THEME && dir != 0) {
                 int next_th = (ui_c2d_get_theme() == UI_THEME_DARK) ? 1 : 0;
                 dispatch(UI_SET_THEME, next_th, NULL, st, user_ctx);
+            } else if (cursor == SET_ROW_PROBE && dir != 0) {
+                int next_ap = app_settings_get_auto_probe() ? 0 : 1;
+                dispatch(UI_SET_AUTO_PROBE, next_ap, NULL, st, user_ctx);
             } else if (cursor == SET_ROW_FONT && (kDown & KEY_A)) {
                 dispatch(UI_SET_RELOAD_FONT, 0, NULL, st, user_ctx);
             } else if (cursor >= SET_ROW_BAK0) {

@@ -30,9 +30,11 @@ const char *app_i18n_button_label(char *buf, size_t cap);
  * apply immediately, and persist preference to settings.json. */
 bool        app_i18n_cycle_next(void);
 
-/* UI theme preference (persisted in settings.json alongside language). */
+/* UI theme & network probe preferences (persisted in settings.json alongside language). */
 AppThemeId  app_settings_get_theme(void);
 void        app_settings_set_theme(AppThemeId theme);
 AppThemeId  app_settings_toggle_theme(void);
+bool        app_settings_get_auto_probe(void);
+void        app_settings_set_auto_probe(bool enabled);
 
 #endif /* APP_I18N_H */

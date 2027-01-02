@@ -8,6 +8,7 @@
 #define WIFI_MANAGER_DIR     "sdmc:/3ds/wifi-manager"
 #define WIFI_PROFILES_PATH   "sdmc:/3ds/wifi-manager/profiles.json"
 #define WIFI_DNS_PATH        "sdmc:/3ds/wifi-manager/dns_presets.json"
+#define WIFI_PROXY_PATH      "sdmc:/3ds/wifi-manager/proxy_presets.json"
 
 #define WIFI_MAX_SSID_LEN    32
 #define WIFI_MAX_PASS_LEN    64
@@ -18,6 +19,7 @@
 #define WIFI_DEFAULT_PORT    8080
 
 #define DNS_MAX_NAME_LEN     48
+#define PROXY_MAX_NAME_LEN   48
 
 /* Matches 3DS Config Savegame AP crypto/security type values (offset +0x25). */
 typedef enum {
@@ -79,6 +81,22 @@ typedef struct {
     size_t     capacity;
 } DnsPresetList;
 
+typedef struct {
+    char     name[PROXY_MAX_NAME_LEN + 1];
+    bool     proxy_enable;
+    bool     proxy_auth;
+    uint16_t proxy_port;
+    char     proxy_host[WIFI_MAX_PROXY_HOST + 1];
+    char     proxy_user[WIFI_MAX_PROXY_USER + 1];
+    char     proxy_pass[WIFI_MAX_PROXY_PASS + 1];
+} ProxyPreset;
+
+typedef struct {
+    ProxyPreset *items;
+    size_t       count;
+    size_t       capacity;
+} ProxyPresetList;
+
 /* Wi-Fi profile list operations (SD overflow/backup list, rows 4+) */
 void profiles_list_init(WifiProfileList *list);
 void profiles_list_free(WifiProfileList *list);
@@ -98,6 +116,16 @@ bool dns_presets_load_file(DnsPresetList *list, const char *path, bool create_de
                            char *err_buf, size_t err_sz);
 bool dns_presets_save_file(const DnsPresetList *list, const char *path,
                            char *err_buf, size_t err_sz);
+
+/* Proxy preset list operations */
+void proxy_list_init(ProxyPresetList *list);
+void proxy_list_free(ProxyPresetList *list);
+bool proxy_list_add(ProxyPresetList *list, const ProxyPreset *preset);
+bool proxy_list_remove(ProxyPresetList *list, size_t index);
+bool proxy_presets_load_file(ProxyPresetList *list, const char *path, bool create_defaults_if_missing,
+                             char *err_buf, size_t err_sz);
+bool proxy_presets_save_file(const ProxyPresetList *list, const char *path,
+                             char *err_buf, size_t err_sz);
 
 /* Directory & JSON file persistence */
 bool profiles_ensure_dir(const char *path);
@@ -121,6 +149,7 @@ bool profiles_parse_ipv4(const char *str, uint8_t out[4]);
 void profiles_format_ipv4(const uint8_t ip[4], char out[16]);
 bool profiles_ipv4_is_zero(const uint8_t ip[4]);
 bool profiles_has_non_ascii(const uint8_t *buf, size_t len);
+bool profiles_ssid_looks_5ghz(const uint8_t *ssid, size_t len);
 bool profiles_parse_pmk_hex(const char *hex, uint8_t out[32]);
 void profiles_format_pmk_hex(const uint8_t pmk[32], char out[65]);
 bool profiles_pmk_is_zero(const uint8_t pmk[32]);
