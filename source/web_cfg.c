@@ -425,7 +425,7 @@ void ui_run_web_cfg_screen(const UiMainState *st,
         ui_c2d_scene_top(th->top_bg);
         ui_c2d_fill_rect(0, 0, 400, 24, th->header_bg);
         ui_c2d_draw_line(10, 5, 290, UI_FONT_SM, th->header_text, TR(STR_WEB_TITLE));
-        ui_c2d_draw_topbar_status(true);
+        ui_c2d_draw_topbar_status(ui_is_mcu_ready());
 
         if (qr_ok) {
             ui_c2d_draw_card(18, 34, 196, 196, C2D_Color32(255, 255, 255, 255), th->blue_bd);

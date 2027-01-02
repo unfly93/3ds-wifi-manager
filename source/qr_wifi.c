@@ -415,15 +415,16 @@ bool qr_encode_utf8(const char *text, QrMatrix *out) {
     }
 
     int sz = 17 + 4 * version;
-    uint8_t base_mod[QR_MAX_SIZE * QR_MAX_SIZE];
-    uint8_t is_func[QR_MAX_SIZE * QR_MAX_SIZE];
+    /* Keep large scratch matrices off the stack for 32 KB System Applet (Pocklet) safety */
+    static uint8_t base_mod[QR_MAX_SIZE * QR_MAX_SIZE];
+    static uint8_t is_func[QR_MAX_SIZE * QR_MAX_SIZE];
     draw_function_patterns(base_mod, is_func, version, sz);
     place_codewords(base_mod, is_func, sz, final_cw, fpos);
 
     int best_mask = 0;
     int best_pen  = 0x7FFFFFFF;
-    uint8_t best_mod[QR_MAX_SIZE * QR_MAX_SIZE];
-    uint8_t cand_mod[QR_MAX_SIZE * QR_MAX_SIZE];
+    static uint8_t best_mod[QR_MAX_SIZE * QR_MAX_SIZE];
+    static uint8_t cand_mod[QR_MAX_SIZE * QR_MAX_SIZE];
 
     for (int m = 0; m < 8; m++) {
         memcpy(cand_mod, base_mod, (size_t)(sz * sz));

@@ -57,6 +57,10 @@ void ui_init(bool mcu_ready) {
     ui_c2d_init();
 }
 
+bool ui_is_mcu_ready(void) {
+    return s_mcu_ready;
+}
+
 void ui_exit(void) {
     ui_c2d_exit();
 }
@@ -94,7 +98,7 @@ void ui_log_init_file(void) {
 
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
-    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m4 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
+    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-beta.1 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
             tm ? (tm->tm_year + 1900) : 0,
             tm ? (tm->tm_mon + 1)     : 0,
             tm ? tm->tm_mday          : 0,

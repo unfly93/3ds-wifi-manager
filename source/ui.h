@@ -80,6 +80,7 @@ typedef void (*UiSettingsDispatchFn)(UiSettingsOp op, int arg_int, const char *a
                                      UiMainState *st, void *user_ctx);
 
 void        ui_init(bool mcu_ready);
+bool        ui_is_mcu_ready(void);
 void        ui_exit(void);
 void        ui_reload_font(void);
 const char *ui_font_source_label(void);

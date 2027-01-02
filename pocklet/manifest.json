@@ -1,0 +1,31 @@
+{
+  "spec_version": 1,
+  "id": "com.unfly.3ds-wifi-manager",
+  "name": {
+    "default": "3DS Wi-Fi Manager",
+    "en": "3DS Wi-Fi Manager",
+    "zh-CN": "3DS Wi-Fi 管理器",
+    "zh-TW": "3DS Wi-Fi 管理器",
+    "ja": "3DS Wi-Fi マネージャー"
+  },
+  "description": {
+    "default": "Full-featured UTF-8 Wi-Fi manager with citro2d UI, Quick DNS/Proxy, QR scan/share, and LAN batch config."
+  },
+  "version": "4.0.0-beta.1",
+  "author": "unfly93",
+  "min_sdk": "0.2.0",
+  "memory_profile": {
+    "app_heap_kb": 3072,
+    "linear_heap_kb": 2048,
+    "o3ds_extmem_compatible": true
+  },
+  "permissions": [
+    "fs:sdmc",
+    "swkbd",
+    "ac:net",
+    "cam:scan",
+    "cfg:wifi_write",
+    "ptm:status"
+  ],
+  "handlers": []
+}

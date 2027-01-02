@@ -1,9 +1,13 @@
-name: Build and Release
+name: Build, Test and Release
 
 on:
   push:
+    branches:
+      - main
+      - 'feat/**'
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -21,9 +25,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install CIA tools
+      - name: Install build & test tools
         run: |
-          apt-get update && apt-get install -y curl unzip python3
+          apt-get update && apt-get install -y curl unzip python3 gcc
           curl -fsSL -o /tmp/makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip
           unzip -o /tmp/makerom.zip -d /usr/local/bin && chmod +x /usr/local/bin/makerom
           curl -fsSL -o /tmp/bannertool.zip https://github.com/Epicpkmn11/bannertool/releases/download/v1.2.2/bannertool.zip
@@ -32,9 +36,13 @@ jobs:
       - name: Validate i18n locales
         run: make check-i18n
 
+      - name: Run host C11 unit tests
+        run: make test-host
+
       - name: Build .3dsx and .cia
         run: |
           make clean
+          make test-host
           make
           ls -lh output/3ds-wifi-manager.3dsx output/3ds-wifi-manager.cia
 

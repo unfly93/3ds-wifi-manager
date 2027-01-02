@@ -7,6 +7,21 @@
 #include "web_cfg.h"
 #include "wifi_cfg.h"
 #include <3ds.h>
+#ifdef POCKLET_APPLET
+#include "pocklet/slot_header.h"
+/* Embed desired heap budgets directly in PockletSlotHeader so both bind_slot.py
+ * and on-console Pocklet Manager honor 3072 KB app / 2048 KB linear budgets. */
+const PockletSlotHeader __attribute__((used, aligned(4))) g_pocklet_slot_header = {
+    { 'P', 'C', 'K', 'L', 'E', 'T', '0', '1' },
+    (uint16_t)POCKLET_SLOT_HEADER_VERSION,
+    (uint16_t)POCKLET_FLAG_WATCHDOG,
+    (uint32_t)0x00000117u,
+    (uint64_t)0x000400300000BC02ULL,
+    2048u,
+    3072u
+};
+const char* const g_pocklet_applet_id = "wifi_manager";
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1079,10 +1094,15 @@ int main(int argc, char **argv) {
     (void)argv;
 
     gfxInitDefault();
+#ifdef POCKLET_APPLET
+    /* System Applet mode (Pocklet): NotUseRomFS=1, no ptm:sysm / mcu::HWC permission */
+    bool romfs_ok = false;
+    bool mcu_ok   = false;
+#else
     osSetSpeedupEnable(true);
-
     bool romfs_ok = R_SUCCEEDED(romfsInit());
     bool mcu_ok   = R_SUCCEEDED(mcuHwcInit());
+#endif
 
     /* Load persisted language & theme BEFORE citro2d font init so Layer 3 probes the active locale */
     profiles_ensure_dir(WIFI_MANAGER_DIR);

@@ -76,7 +76,7 @@ void ui_run_qr_share_screen(const UiMainState *st, const WifiProfile *profile) {
         ui_c2d_scene_top(th->top_bg);
         ui_c2d_fill_rect(0, 0, 400, 24, th->header_bg);
         ui_c2d_draw_line(10, 5, 290, UI_FONT_SM, th->header_text, TR(STR_QR_SHARE_TITLE));
-        ui_c2d_draw_topbar_status(true);
+        ui_c2d_draw_topbar_status(ui_is_mcu_ready());
 
         if (ok) {
             ui_c2d_draw_card(18, 34, 196, 196, C2D_Color32(255, 255, 255, 255), th->blue_bd);
@@ -218,8 +218,9 @@ static bool qr_cam_try_decode(QrCamCtx *c, WifiProfile *out_profile, char *statu
 
     int n = quirc_count(c->qr);
     for (int i = 0; i < n; i++) {
-        struct quirc_code code;
-        struct quirc_data data;
+        /* Keep ~12 KB quirc scratch structs off the stack for 32 KB Pocklet stack safety */
+        static struct quirc_code code;
+        static struct quirc_data data;
         quirc_extract(c->qr, i, &code);
         quirc_decode_error_t err = quirc_decode(&code, &data);
         if (err != QUIRC_SUCCESS) {
