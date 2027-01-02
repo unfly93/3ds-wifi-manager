@@ -26,15 +26,18 @@ LIBCTRU    ?= $(DEVKITPRO)/libctru
 ARCH       := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS     := -g -Wall -Wextra -Wno-unused-parameter -O2 -std=gnu11 \
               -mword-relocations -fomit-frame-pointer -ffunction-sections $(ARCH) \
-              $(CTR_I18N_INCLUDES) -I$(BUILD) -I$(LIBCTRU)/include -I$(SOURCES) -D__3DS__
+              $(CTR_I18N_INCLUDES) -I$(BUILD) -I$(LIBCTRU)/include -I$(SOURCES) -Ithird_party/quirc -D__3DS__
+QUIRC_CFLAGS := $(CFLAGS) -Wno-sign-compare -Wno-maybe-uninitialized -Wno-old-style-declaration -Wno-type-limits
 LDFLAGS    := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBS       := -L$(LIBCTRU)/lib -lcitro2d -lcitro3d -lctru -lm
 
 CFILES        := $(wildcard $(SOURCES)/*.c)
 OFILES        := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
+QUIRC_SRCS    := $(wildcard third_party/quirc/*.c)
+QUIRC_OBJS    := $(patsubst third_party/quirc/%.c,$(BUILD)/quirc_%.o,$(QUIRC_SRCS))
 I18N_LIB_OBJS := $(patsubst %.c,$(BUILD)/i18n_%.o,$(notdir $(CTR_I18N_SRCS)))
 I18N_DATA_OBJ := $(BUILD)/app_i18n_data.o
-ALL_OBJS      := $(OFILES) $(I18N_LIB_OBJS) $(I18N_DATA_OBJ)
+ALL_OBJS      := $(OFILES) $(QUIRC_OBJS) $(I18N_LIB_OBJS) $(I18N_DATA_OBJ)
 ROMFS_FILES   := $(shell find $(ROMFS) -type f 2>/dev/null)
 
 vpath %.c $(sort $(dir $(CTR_I18N_SRCS)))
@@ -66,6 +69,9 @@ $(OUTPUT):
 
 $(BUILD)/%.o: $(SOURCES)/%.c $(I18N_IDS_H) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/quirc_%.o: third_party/quirc/%.c | $(BUILD)
+	$(CC) $(QUIRC_CFLAGS) -c $< -o $@
 
 $(BUILD)/i18n_%.o: %.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@

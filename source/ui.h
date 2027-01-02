@@ -21,11 +21,13 @@ typedef enum {
 typedef enum {
     UI_ACT_NONE     = 0,
     UI_ACT_NEW      = 1, /* [+ New] */
-    UI_ACT_COPY     = 2, /* [Copy] */
-    UI_ACT_DNS      = 3, /* [DNS] */
+    UI_ACT_COPY     = 2, /* [Copy] header pill */
+    UI_ACT_DNS      = 3, /* [DNS/Proxy] */
     UI_ACT_ROW      = 4, /* Tapped a row in the unified list; *out_row_idx holds its index */
     UI_ACT_SETTINGS = 5, /* [Settings] button */
-    UI_ACT_THEME    = 6  /* Dark / Light theme pill in bottom list header */
+    UI_ACT_THEME    = 6, /* Dark / Light theme pill in bottom list header */
+    UI_ACT_SCAN     = 7, /* [Scan QR] button */
+    UI_ACT_SHARE_QR = 8  /* [QR] share pill in bottom list header */
 } UiTouchAction;
 
 /* Actions dispatched from the dedicated Quick DNS / Proxy screen */
@@ -45,7 +47,8 @@ typedef enum {
     UI_SET_RELOAD_FONT  = 3,
     UI_SET_BACKUP_SLOT  = 4, /* arg_int = 0..2 */
     UI_SET_RESTORE_SLOT = 5, /* arg_int = 0..2 */
-    UI_SET_AUTO_PROBE   = 6  /* arg_int = 0 off / 1 on */
+    UI_SET_AUTO_PROBE   = 6, /* arg_int = 0 off / 1 on */
+    UI_SET_WEB_CFG      = 7  /* Launch temporary LAN batch web config server */
 } UiSettingsOp;
 
 /* One row of the unified, always-compact Wi-Fi list. */

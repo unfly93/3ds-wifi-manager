@@ -1,7 +1,10 @@
 #include "app_i18n.h"
+#include "cJSON.h"
 #include "net_probe.h"
 #include "profiles.h"
+#include "qr_ui.h"
 #include "ui.h"
+#include "web_cfg.h"
 #include "wifi_cfg.h"
 #include <3ds.h>
 #include <stdio.h>
@@ -663,6 +666,160 @@ static void action_toggle_theme(void) {
            TR(next == APP_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK));
 }
 
+static void action_share_qr(AppCtx *ctx) {
+    if (ctx->selected < 0 || ctx->selected >= ctx->ev.count) {
+        ui_log(UI_LOG_WARN, "%s", TR(STR_LOG_QR_NO_WIFI_SHARE));
+        return;
+    }
+    UiMainState st = make_ui_state(ctx, NULL, 0.0f);
+    ui_run_qr_share_screen(&st, &ctx->ev.items[ctx->selected].profile);
+}
+
+static void action_scan_qr(AppCtx *ctx) {
+    UiMainState st = make_ui_state(ctx, NULL, 0.0f);
+    WifiProfile p;
+    if (!ui_run_qr_scan_screen(&st, &p)) {
+        ui_log(UI_LOG_INFO, "%s", TR(STR_LOG_QR_SCAN_CANCELLED));
+        return;
+    }
+
+    EntryVec backup;
+    ev_init(&backup);
+    int backup_sel = ctx->selected;
+    if (!ev_copy(&backup, &ctx->ev) || !ev_push(&ctx->ev, &p, -1)) {
+        ev_free(&backup);
+        ui_log(UI_LOG_ERR, "%s", TR(STR_LOG_OOM_ADD));
+        return;
+    }
+    ctx->selected = ctx->ev.count - 1;
+
+    UiMainState st2 = make_ui_state(ctx, ctx->ev.count <= WIFI_SLOT_COUNT ? TR(STR_BANNER_WRITING_SLOT) : NULL, 0.3f);
+    if (ctx->ev.count <= WIFI_SLOT_COUNT) ui_render_main_sync(&st2);
+
+    if (commit_or_revert(ctx, &backup, backup_sel, NULL)) {
+        int slot = ctx->ev.items[ctx->selected].slot;
+        if (slot >= 0) {
+            ui_log(UI_LOG_OK, TR(STR_LOG_QR_IMPORTED_SLOT), (const char *)p.ssid, slot + 1);
+            char l1[112];
+            snprintf(l1, sizeof(l1), TR(STR_CONFIRM_RECONN_L1), slot + 1, (const char *)p.ssid);
+            UiMainState st3 = make_ui_state(ctx, NULL, 0.0f);
+            if (ui_confirm(&st3, TR(STR_CONFIRM_RECONN_TITLE), l1, TR(STR_CONFIRM_RECONN_L2), false)) {
+                run_connect_slot(ctx, slot);
+            }
+        } else {
+            ui_log(UI_LOG_OK, TR(STR_LOG_QR_IMPORTED_SD), (const char *)p.ssid, ctx->ev.count);
+        }
+    }
+    ev_free(&backup);
+}
+
+/* ---------------- On-Demand LAN Batch Web Config Callbacks ---------------- */
+static char *web_build_state_json(void *user_ctx) {
+    AppCtx *ctx = (AppCtx *)user_ctx;
+    if (!ctx) return NULL;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr  = cJSON_CreateArray();
+    if (!root || !arr) {
+        cJSON_Delete(root);
+        cJSON_Delete(arr);
+        return NULL;
+    }
+    cJSON_AddItemToObject(root, "entries", arr);
+    for (int i = 0; i < ctx->ev.count; i++) {
+        const UiEntry *e = &ctx->ev.items[i];
+        cJSON *o = cJSON_CreateObject();
+        if (!o) continue;
+        cJSON_AddNumberToObject(o, "slot", e->slot);
+        cJSON_AddStringToObject(o, "ssid", (const char *)e->profile.ssid);
+        cJSON_AddStringToObject(o, "security", wifi_security_to_string(e->profile.security));
+        cJSON_AddStringToObject(o, "password", e->profile.password);
+        cJSON_AddBoolToObject(o, "dhcp", e->profile.dhcp);
+        cJSON_AddBoolToObject(o, "auto_dns", e->profile.auto_dns);
+        if (!e->profile.auto_dns) {
+            char b[16];
+            profiles_format_ipv4(e->profile.dns1, b);
+            cJSON_AddStringToObject(o, "dns1", b);
+            profiles_format_ipv4(e->profile.dns2, b);
+            cJSON_AddStringToObject(o, "dns2", b);
+        }
+        if (e->profile.proxy_enable) {
+            cJSON_AddStringToObject(o, "proxy_host", e->profile.proxy_host);
+            cJSON_AddNumberToObject(o, "proxy_port", e->profile.proxy_port);
+        }
+        cJSON_AddItemToArray(arr, o);
+    }
+
+    char *text = cJSON_Print(root);
+    cJSON_Delete(root);
+    return text;
+}
+
+static bool web_add_wifi(const WifiProfile *p, char *err_buf, size_t err_sz, void *user_ctx) {
+    AppCtx *ctx = (AppCtx *)user_ctx;
+    if (!ctx || !p) return false;
+
+    EntryVec backup;
+    ev_init(&backup);
+    int backup_sel = ctx->selected;
+    if (!ev_copy(&backup, &ctx->ev) || !ev_push(&ctx->ev, p, -1)) {
+        ev_free(&backup);
+        if (err_buf && err_sz > 0) snprintf(err_buf, err_sz, "Out of memory");
+        return false;
+    }
+    ctx->selected = ctx->ev.count - 1;
+    bool ok = commit_or_revert(ctx, &backup, backup_sel, NULL);
+    ev_free(&backup);
+    if (!ok && err_buf && err_sz > 0) {
+        snprintf(err_buf, err_sz, "Commit to NAND/SD failed");
+    }
+    return ok;
+}
+
+static bool web_delete_wifi(int index, char *err_buf, size_t err_sz, void *user_ctx) {
+    AppCtx *ctx = (AppCtx *)user_ctx;
+    if (!ctx || index < 0 || index >= ctx->ev.count) {
+        if (err_buf && err_sz > 0) snprintf(err_buf, err_sz, "Index out of range");
+        return false;
+    }
+    EntryVec backup;
+    ev_init(&backup);
+    int backup_sel = ctx->selected;
+    if (!ev_copy(&backup, &ctx->ev)) {
+        ev_free(&backup);
+        if (err_buf && err_sz > 0) snprintf(err_buf, err_sz, "Out of memory");
+        return false;
+    }
+    ev_remove(&ctx->ev, index);
+    clamp_selected(ctx);
+    bool ok = commit_or_revert(ctx, &backup, backup_sel, NULL);
+    ev_free(&backup);
+    if (!ok && err_buf && err_sz > 0) {
+        snprintf(err_buf, err_sz, "Commit after delete failed");
+    }
+    return ok;
+}
+
+static bool web_add_dns(const DnsPreset *dp, char *err_buf, size_t err_sz, void *user_ctx) {
+    AppCtx *ctx = (AppCtx *)user_ctx;
+    if (!ctx || !dp) return false;
+    if (!dns_list_add(&ctx->dns_presets, dp)) {
+        if (err_buf && err_sz > 0) snprintf(err_buf, err_sz, "Out of memory");
+        return false;
+    }
+    return dns_presets_save_file(&ctx->dns_presets, WIFI_DNS_PATH, err_buf, err_sz);
+}
+
+static bool web_add_proxy(const ProxyPreset *pp, char *err_buf, size_t err_sz, void *user_ctx) {
+    AppCtx *ctx = (AppCtx *)user_ctx;
+    if (!ctx || !pp) return false;
+    if (!proxy_list_add(&ctx->proxy_presets, pp)) {
+        if (err_buf && err_sz > 0) snprintf(err_buf, err_sz, "Out of memory");
+        return false;
+    }
+    return proxy_presets_save_file(&ctx->proxy_presets, WIFI_PROXY_PATH, err_buf, err_sz);
+}
+
 static void on_settings_dispatch(UiSettingsOp op, int arg_int, const char *arg_str,
                                  UiMainState *st, void *user_ctx) {
     AppCtx *ctx = (AppCtx *)user_ctx;
@@ -704,6 +861,20 @@ static void on_settings_dispatch(UiSettingsOp op, int arg_int, const char *arg_s
             bool en = (arg_int != 0);
             app_settings_set_auto_probe(en);
             ui_log(UI_LOG_OK, TR(STR_LOG_PROBE_SETTING), en ? TR(STR_VAL_ENABLED) : TR(STR_VAL_DISABLED));
+            break;
+        }
+
+        case UI_SET_WEB_CFG: {
+            wifi_net_query_status(&ctx->net);
+            static const WebCfgCallbacks k_web_cb = {
+                .build_state_json = web_build_state_json,
+                .add_wifi         = web_add_wifi,
+                .delete_wifi      = web_delete_wifi,
+                .add_dns          = web_add_dns,
+                .add_proxy        = web_add_proxy
+            };
+            ui_run_web_cfg_screen(st, &k_web_cb, ctx);
+            refresh_state_cards(ctx, st);
             break;
         }
 
@@ -1018,8 +1189,14 @@ int main(int argc, char **argv) {
                     case UI_ACT_NEW:
                         action_new(&ctx);
                         break;
+                    case UI_ACT_SCAN:
+                        action_scan_qr(&ctx);
+                        break;
                     case UI_ACT_COPY:
                         action_copy(&ctx);
+                        break;
+                    case UI_ACT_SHARE_QR:
+                        action_share_qr(&ctx);
                         break;
                     case UI_ACT_DNS: {
                         UiMainState st = make_ui_state(&ctx, NULL, 0.0f);

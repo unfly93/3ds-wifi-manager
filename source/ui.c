@@ -94,7 +94,7 @@ void ui_log_init_file(void) {
 
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
-    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m3 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
+    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m4 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
             tm ? (tm->tm_year + 1900) : 0,
             tm ? (tm->tm_mon + 1)     : 0,
             tm ? tm->tm_mday          : 0,
@@ -479,15 +479,22 @@ static void draw_main_bottom(const UiMainState *st) {
 
     char hdr_lbl[48];
     snprintf(hdr_lbl, sizeof(hdr_lbl), TR(STR_LIST_HEADER_TITLE), total);
-    ui_c2d_draw_line(14, 9, 186, UI_FONT_XS, th->text_info, hdr_lbl);
+    ui_c2d_draw_line(14, 9, 160, UI_FONT_XS, th->text_info, hdr_lbl);
 
-    /* Font source diagnostic pill (SYS / SD / ROM) */
-    ui_c2d_draw_badge(206, 8, 40, 16, th->badge_sd_bg, th->card_bd,
-                      th->badge_sd_text, ui_c2d_font_source_label());
+    /* Quick Header Pills: [Copy] [QR] [Theme] */
+    bool has_sel = (!moving && total > 0);
+    ui_c2d_draw_badge(178, 8, 42, 16,
+                      has_sel ? th->purple_bg : th->dim_bg,
+                      has_sel ? th->purple_bd : th->dim_bd,
+                      has_sel ? th->badge_text : th->text_muted, TR(STR_BTN_COPY_SHORT));
 
-    /* Interactive Dark / Light Theme toggle pill */
+    ui_c2d_draw_badge(224, 8, 32, 16,
+                      has_sel ? th->green_bg : th->dim_bg,
+                      has_sel ? th->green_bd : th->dim_bd,
+                      has_sel ? th->badge_text : th->text_muted, TR(STR_BTN_SHARE_QR));
+
     const char *theme_lbl = TR(ui_c2d_get_theme() == UI_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK);
-    ui_c2d_draw_badge(250, 8, 58, 16,
+    ui_c2d_draw_badge(260, 8, 48, 16,
                       moving ? th->dim_bg : th->btn_bg,
                       moving ? th->dim_bd : th->blue_bd,
                       moving ? th->text_muted : th->btn_text, theme_lbl);
@@ -581,24 +588,24 @@ static void draw_main_bottom(const UiMainState *st) {
     }
 
     /* 2. Four Dedicated Touch Buttons (y=186..214, dimmed while moving) */
-    ui_c2d_draw_card(8, 186, 78, 28,
+    ui_c2d_draw_card(8, 186, 72, 28,
                      moving ? th->dim_bg : th->blue_bg, moving ? th->dim_bd : th->blue_bd);
-    ui_c2d_draw_centered(8, 186, 78, 28, UI_FONT_SM,
+    ui_c2d_draw_centered(8, 186, 72, 28, UI_FONT_SM,
                          moving ? th->text_muted : th->badge_text, TR(STR_BTN_NEW_WIFI));
 
-    ui_c2d_draw_card(90, 186, 72, 28,
+    ui_c2d_draw_card(84, 186, 72, 28,
                      moving ? th->dim_bg : th->purple_bg, moving ? th->dim_bd : th->purple_bd);
-    ui_c2d_draw_centered(90, 186, 72, 28, UI_FONT_SM,
-                         moving ? th->text_muted : th->badge_text, TR(STR_BTN_COPY_WIFI));
+    ui_c2d_draw_centered(84, 186, 72, 28, UI_FONT_SM,
+                         moving ? th->text_muted : th->badge_text, TR(STR_BTN_SCAN_QR));
 
-    ui_c2d_draw_card(166, 186, 72, 28,
+    ui_c2d_draw_card(160, 186, 76, 28,
                      moving ? th->dim_bg : th->teal_bg, moving ? th->dim_bd : th->teal_bd);
-    ui_c2d_draw_centered(166, 186, 72, 28, UI_FONT_SM,
+    ui_c2d_draw_centered(160, 186, 76, 28, UI_FONT_SM,
                          moving ? th->text_muted : th->badge_text, TR(STR_BTN_NET_TOOLS));
 
-    ui_c2d_draw_card(242, 186, 70, 28,
+    ui_c2d_draw_card(240, 186, 72, 28,
                      moving ? th->dim_bg : th->btn_bg, moving ? th->dim_bd : th->blue_bd);
-    ui_c2d_draw_centered(242, 186, 70, 28, UI_FONT_SM,
+    ui_c2d_draw_centered(240, 186, 72, 28, UI_FONT_SM,
                          moving ? th->text_muted : th->btn_text, TR(STR_BTN_SETTINGS));
 
     /* 3. Single Clean Physical Key Legend */
@@ -627,9 +634,11 @@ int ui_main_page_rows(void) {
 UiTouchAction ui_hit_test_main(int tx, int ty, int count, int selected, int *out_row_idx) {
     if (out_row_idx) *out_row_idx = -1;
 
-    /* Theme toggle pill in list header (x=248..310, y=6..26) */
-    if (tx >= 248 && tx <= 310 && ty >= 6 && ty <= 26) {
-        return UI_ACT_THEME;
+    /* Quick pills in list header (y=6..26): [Copy] [QR] [Theme] */
+    if (ty >= 6 && ty <= 26) {
+        if (tx >= 176 && tx <= 221) return UI_ACT_COPY;
+        if (tx >= 222 && tx <= 257) return UI_ACT_SHARE_QR;
+        if (tx >= 258 && tx <= 310) return UI_ACT_THEME;
     }
 
     /* Unified list rows (y=29 .. 29 + 6*24) */
@@ -644,10 +653,10 @@ UiTouchAction ui_hit_test_main(int tx, int ty, int count, int selected, int *out
 
     /* Four dedicated touch buttons (y=186..214) */
     if (ty >= 186 && ty <= 214) {
-        if (tx >= 8   && tx <= 86)  return UI_ACT_NEW;
-        if (tx >= 90  && tx <= 162) return UI_ACT_COPY;
-        if (tx >= 166 && tx <= 238) return UI_ACT_DNS;
-        if (tx >= 242 && tx <= 312) return UI_ACT_SETTINGS;
+        if (tx >= 8   && tx <= 80)  return UI_ACT_NEW;
+        if (tx >= 84  && tx <= 156) return UI_ACT_SCAN;
+        if (tx >= 160 && tx <= 236) return UI_ACT_DNS;
+        if (tx >= 240 && tx <= 312) return UI_ACT_SETTINGS;
     }
 
     return UI_ACT_NONE;
@@ -1530,17 +1539,20 @@ bool ui_run_profile_editor(WifiProfile *profile,
 }
 
 /* ============================================================================
- * Dedicated Settings Screen (Language / Theme / Auto Probe / Font / Slot Backups)
+ * Dedicated Settings Screen (Language / Theme / Auto Probe / Font / Web / Backups)
+ * Scrollable 6-row viewport so future settings fit comfortably.
  * ============================================================================ */
 #define SET_ROW_LANG   0
 #define SET_ROW_THEME  1
 #define SET_ROW_PROBE  2
 #define SET_ROW_FONT   3
-#define SET_ROW_BAK0   4
-#define SET_ROW_BAK1   5
-#define SET_ROW_BAK2   6
-#define SET_ROW_COUNT  7
-#define SET_ROW_STEP   21
+#define SET_ROW_WEB    4
+#define SET_ROW_BAK0   5
+#define SET_ROW_BAK1   6
+#define SET_ROW_BAK2   7
+#define SET_ROW_COUNT  8
+#define SET_VIS_ROWS   6
+#define SET_ROW_STEP   24
 
 typedef struct {
     bool exists;
@@ -1601,6 +1613,10 @@ static void draw_settings_screens(const UiMainState *st,
         snprintf(l2, sizeof(l2), TR(STR_SET_INFO_FONT_2),
                  ctr_i18n_active_code(), ok ? TR(STR_SET_FONT_OK) : TR(STR_SET_FONT_FALLBACK));
         snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_FONT_3));
+    } else if (cursor == SET_ROW_WEB) {
+        snprintf(l1, sizeof(l1), "%s", TR(STR_SET_INFO_WEB_1));
+        snprintf(l2, sizeof(l2), "%s", TR(STR_SET_INFO_WEB_2));
+        snprintf(l3, sizeof(l3), "%s", TR(STR_SET_INFO_WEB_3));
     } else {
         int slot = cursor - SET_ROW_BAK0;
         const WifiProfile *cur = (st && slot >= 0 && slot < WIFI_SLOT_COUNT) ? st->cards[slot] : NULL;
@@ -1619,26 +1635,31 @@ static void draw_settings_screens(const UiMainState *st,
 
     draw_top_log_card(10, 150, 380, 84, 4);
 
-    /* Bottom screen: Settings Card (7 fixed rows) + Action Buttons */
+    /* Bottom screen: Scrollable Settings Card (6 visible rows + scrollbar) */
     ui_c2d_scene_bottom(th->bot_bg);
     ui_c2d_draw_card(8, 6, 304, 174, th->card_bg, th->card_bd);
     ui_c2d_fill_rect(9, 7, 302, 19, th->card_hdr_bg);
     ui_c2d_fill_rect(9, 26, 302, 1, th->card_bd);
     ui_c2d_draw_line(14, 9, 290, UI_FONT_XS, th->text_info, TR(STR_SET_TITLE));
 
-    for (int r = 0; r < SET_ROW_COUNT; r++) {
-        float y = 29.0f + r * (float)SET_ROW_STEP;
+    int start = calc_scroll_start(cursor, SET_ROW_COUNT, SET_VIS_ROWS);
+    float row_w = 290.0f;
+
+    for (int vis = 0; vis < SET_VIS_ROWS; vis++) {
+        int r = start + vis;
+        if (r >= SET_ROW_COUNT) break;
+        float y = 29.0f + vis * (float)SET_ROW_STEP;
         bool is_cur = (r == cursor);
 
         if (is_cur) {
-            ui_c2d_fill_rect(12, y, 296, 20, th->blue_bg);
-            ui_c2d_fill_rect(12, y, 3, 20, th->blue_bd);
-        } else if (r & 1) {
-            ui_c2d_fill_rect(12, y, 296, 20, th->card_alt);
+            ui_c2d_fill_rect(12, y, row_w, 23, th->blue_bg);
+            ui_c2d_fill_rect(12, y, 3, 23, th->blue_bd);
+        } else if (vis & 1) {
+            ui_c2d_fill_rect(12, y, row_w, 23, th->card_alt);
         }
 
-        if (r == SET_ROW_BAK0) {
-            ui_c2d_fill_rect(12, y - 1, 296, 1, th->card_bd);
+        if (r == SET_ROW_BAK0 && vis > 0) {
+            ui_c2d_fill_rect(12, y - 1, row_w, 1, th->card_bd);
         }
 
         char lbl[48] = {0};
@@ -1663,6 +1684,9 @@ static void draw_settings_screens(const UiMainState *st,
             snprintf(val, sizeof(val), "%s · %s",
                      ui_c2d_font_source_label(),
                      ui_c2d_font_supports_active() ? TR(STR_SET_FONT_OK) : TR(STR_SET_FONT_FALLBACK));
+        } else if (r == SET_ROW_WEB) {
+            snprintf(lbl, sizeof(lbl), "%s", TR(STR_SET_LBL_WEB_CFG));
+            snprintf(val, sizeof(val), "%s", TR(STR_SET_VAL_WEB_START));
         } else {
             int slot = r - SET_ROW_BAK0;
             snprintf(lbl, sizeof(lbl), TR(STR_SET_LBL_BACKUP_SLOT), slot + 1);
@@ -1677,18 +1701,30 @@ static void draw_settings_screens(const UiMainState *st,
             }
         }
 
-        ui_c2d_draw_line(18, y + 3, 102, UI_FONT_SM,
+        ui_c2d_draw_line(18, y + 4, 102, UI_FONT_SM,
                          is_cur ? th->row_sel_text : th->text_sub, lbl);
-        ui_c2d_draw_line(124, y + 3, 180, UI_FONT_SM,
+        ui_c2d_draw_line(124, y + 4, 174, UI_FONT_SM,
                          is_cur ? th->row_sel_text : (dimmed ? th->text_muted : th->text_ok), val);
+    }
+
+    /* Scrollbar for Settings card */
+    {
+        float track_x = 305.0f, track_y = 29.0f, track_h = 144.0f;
+        ui_c2d_fill_rect(track_x, track_y, 3, track_h, th->scroll_track);
+        float thumb_h = (track_h * SET_VIS_ROWS) / (float)SET_ROW_COUNT;
+        if (thumb_h < 18.0f) thumb_h = 18.0f;
+        float thumb_y = track_y + ((track_h - thumb_h) * (float)start) / (float)(SET_ROW_COUNT - SET_VIS_ROWS);
+        ui_c2d_fill_rect(track_x, thumb_y, 3, thumb_h, th->scroll_thumb);
     }
 
     bool on_bak = (cursor >= SET_ROW_BAK0);
     const char *act_lbl = on_bak
                               ? TR(STR_BTN_SET_RESTORE)
-                              : (cursor == SET_ROW_FONT ? TR(STR_BTN_SET_RELOAD) : TR(STR_BTN_SET_SWITCH));
-    u32 act_bg = on_bak ? th->amber_bg : th->blue_bg;
-    u32 act_bd = on_bak ? th->amber_bd : th->blue_bd;
+                              : (cursor == SET_ROW_FONT ? TR(STR_BTN_SET_RELOAD)
+                                                        : (cursor == SET_ROW_WEB ? TR(STR_BTN_SET_OPEN)
+                                                                                 : TR(STR_BTN_SET_SWITCH)));
+    u32 act_bg = on_bak ? th->amber_bg : (cursor == SET_ROW_WEB ? th->teal_bg : th->blue_bg);
+    u32 act_bd = on_bak ? th->amber_bd : (cursor == SET_ROW_WEB ? th->teal_bd : th->blue_bd);
 
     ui_c2d_draw_card(8, 186, 148, 28, act_bg, act_bd);
     ui_c2d_draw_centered(8, 186, 148, 28, UI_FONT_SM, th->badge_text, act_lbl);
@@ -1722,8 +1758,9 @@ void ui_run_settings_screen(UiMainState *st,
         if (kDown & KEY_TOUCH) {
             touchPosition tp;
             hidTouchRead(&tp);
-            if (tp.px >= 12 && tp.px <= 308 && tp.py >= 29 && tp.py < 29 + SET_ROW_COUNT * SET_ROW_STEP) {
-                int tapped = (tp.py - 29) / SET_ROW_STEP;
+            if (tp.px >= 12 && tp.px <= 304 && tp.py >= 29 && tp.py < 29 + SET_VIS_ROWS * SET_ROW_STEP) {
+                int start = calc_scroll_start(cursor, SET_ROW_COUNT, SET_VIS_ROWS);
+                int tapped = start + (tp.py - 29) / SET_ROW_STEP;
                 if (tapped >= 0 && tapped < SET_ROW_COUNT) {
                     if (tapped == cursor) kDown |= KEY_A;
                     else cursor = tapped;
@@ -1759,6 +1796,9 @@ void ui_run_settings_screen(UiMainState *st,
                 dispatch(UI_SET_AUTO_PROBE, next_ap, NULL, st, user_ctx);
             } else if (cursor == SET_ROW_FONT && (kDown & KEY_A)) {
                 dispatch(UI_SET_RELOAD_FONT, 0, NULL, st, user_ctx);
+            } else if (cursor == SET_ROW_WEB && (kDown & KEY_A)) {
+                dispatch(UI_SET_WEB_CFG, 0, NULL, st, user_ctx);
+                load_backup_infos(bak);
             } else if (cursor >= SET_ROW_BAK0) {
                 int slot = cursor - SET_ROW_BAK0;
                 if (kDown & KEY_A) {

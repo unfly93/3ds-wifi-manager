@@ -152,6 +152,7 @@ AccessControlInfo:
    - APT:U
    - ac:u
    - ac:i
+   - cam:u
    - cfg:i
    - cfg:s
    - cfg:u
@@ -172,6 +173,7 @@ SystemControlInfo:
 
   Dependency:
     ac: 0x0004013000002402
+    camera: 0x0004013000001602
     cfg: 0x0004013000001702
     gsp: 0x0004013000001c02
     hid: 0x0004013000001d02
