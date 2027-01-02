@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -76,17 +77,34 @@ static const char k_web_html[] =
 
 static void send_all(int fd, const char *buf, size_t len) {
     size_t sent = 0;
-    while (sent < len) {
+    u64 deadline = osGetTime() + 2000ULL;
+    while (sent < len && osGetTime() < deadline) {
         ssize_t n = send(fd, buf + sent, len - sent, 0);
         if (n <= 0) {
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                svcSleepThread(2000000LL);
+                struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+                if (poll(&pfd, 1, 100) < 0) break;
                 continue;
             }
             break;
         }
         sent += (size_t)n;
     }
+}
+
+static size_t parse_content_length_ci(const char *hdr_start, const char *hdr_end) {
+    static const char k_key[] = "content-length:";
+    const size_t klen = sizeof(k_key) - 1;
+    const char *p = hdr_start;
+    while (p < hdr_end) {
+        if ((size_t)(hdr_end - p) >= klen && strncasecmp(p, k_key, klen) == 0) {
+            return (size_t)strtoul(p + klen, NULL, 10);
+        }
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(hdr_end - p));
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
 }
 
 static void send_http_response(int fd, int status, const char *ctype, const char *body, size_t body_len) {
@@ -207,12 +225,8 @@ static void handle_client(int cfd,
         if (!body_start) {
             char *sep = strstr(buf, "\r\n\r\n");
             if (sep) {
-                body_start = sep + 4;
-                const char *cl = strstr(buf, "Content-Length:");
-                if (!cl) cl = strstr(buf, "content-length:");
-                if (cl && cl < sep) {
-                    content_len = (size_t)strtoul(cl + 15, NULL, 10);
-                }
+                body_start  = sep + 4;
+                content_len = parse_content_length_ci(buf, sep);
             }
         }
         if (body_start && (used - (size_t)(body_start - buf)) >= content_len) {
@@ -227,6 +241,8 @@ static void handle_client(int cfd,
 
     char method[12] = {0}, path[64] = {0};
     sscanf(buf, "%11s %63s", method, path);
+    char *qmark = strchr(path, '?');
+    if (qmark) *qmark = '\0';
     if (req_count) (*req_count)++;
 
     if (strcmp(method, "GET") == 0 && (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)) {

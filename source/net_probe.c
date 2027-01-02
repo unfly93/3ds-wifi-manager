@@ -22,23 +22,40 @@ static NetProbeStatus tcp_connect_timed(const char *host, uint16_t port, int *ou
     if (out_fd) *out_fd = -1;
     if (out_ms) *out_ms = 0;
 
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family   = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
-
     u64 t0 = osGetTime();
+    struct sockaddr_in sa_direct;
+    memset(&sa_direct, 0, sizeof(sa_direct));
+    struct sockaddr *target_addr = NULL;
+    socklen_t target_len = 0;
     struct addrinfo *res = NULL;
-    if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
-        return NET_PROBE_DNS_FAIL;
+
+    /* Fast-path numeric IPv4 (e.g. LAN proxy 192.168.1.2) to avoid unnecessary DNS lookup */
+    struct in_addr direct_ip;
+    if (inet_aton(host, &direct_ip) != 0) {
+        sa_direct.sin_family = AF_INET;
+        sa_direct.sin_port   = htons(port);
+        sa_direct.sin_addr   = direct_ip;
+        target_addr = (struct sockaddr *)&sa_direct;
+        target_len  = sizeof(sa_direct);
+    } else {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family   = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+
+        char port_str[16];
+        snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
+
+        if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+            return NET_PROBE_DNS_FAIL;
+        }
+        target_addr = res->ai_addr;
+        target_len  = res->ai_addrlen;
     }
 
-    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
-        freeaddrinfo(res);
+        if (res) freeaddrinfo(res);
         return NET_PROBE_REFUSED;
     }
 
@@ -47,8 +64,8 @@ static NetProbeStatus tcp_connect_timed(const char *host, uint16_t port, int *ou
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     }
 
-    int rc = connect(fd, res->ai_addr, res->ai_addrlen);
-    freeaddrinfo(res);
+    int rc = connect(fd, target_addr, target_len);
+    if (res) freeaddrinfo(res);
 
     if (rc < 0 && errno != EINPROGRESS) {
         close(fd);
@@ -117,10 +134,25 @@ void net_probe_run(const WifiProfile *profile, NetProbeResult *out) {
         "User-Agent: 3DS-WiFi-Manager/4.0\r\n"
         "Connection: close\r\n\r\n";
 
-    ssize_t sent = send(fd, k_req, sizeof(k_req) - 1, 0);
-    if (sent <= 0) {
+    size_t req_len = sizeof(k_req) - 1;
+    size_t sent_total = 0;
+    u64 send_deadline = osGetTime() + PROBE_READ_TIMEOUT_MS;
+    while (sent_total < req_len && osGetTime() < send_deadline) {
+        ssize_t n = send(fd, k_req + sent_total, req_len - sent_total, 0);
+        if (n > 0) {
+            sent_total += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd wpfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+            if (poll(&wpfd, 1, 200) <= 0) break;
+            continue;
+        }
+        break;
+    }
+    if (sent_total < req_len) {
         close(fd);
-        out->status     = NET_PROBE_REFUSED;
+        out->status     = (osGetTime() >= send_deadline) ? NET_PROBE_TIMEOUT : NET_PROBE_REFUSED;
         out->latency_ms = (u32)(osGetTime() - t0);
         return;
     }

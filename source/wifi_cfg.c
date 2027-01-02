@@ -497,9 +497,9 @@ static Result aci_sync_profile_to_slot(int slot_idx, const WifiProfile *profile,
     Result r_pe   = aci_cmd_u32(0x0460, use_proxy ? 1U : 0U);
     Result r_pa   = aci_cmd_u32(0x0462, (use_proxy && profile->proxy_auth) ? 1U : 0U);
     Result r_pp   = aci_cmd_u32(0x0464, use_proxy ? (u32)(profile->proxy_port ? profile->proxy_port : WIFI_DEFAULT_PORT) : 1U);
-    Result r_ph   = use_proxy ? aci_cmd_set_staticbuf(0x0466, proxy_host, sizeof(proxy_host)) : 0;
-    Result r_pu   = (use_proxy && profile->proxy_auth) ? aci_cmd_set_staticbuf(0x0468, proxy_user, sizeof(proxy_user)) : 0;
-    Result r_pw   = (use_proxy && profile->proxy_auth) ? aci_cmd_set_staticbuf(0x046A, proxy_pass, sizeof(proxy_pass)) : 0;
+    Result r_ph   = aci_cmd_set_staticbuf(0x0466, proxy_host, sizeof(proxy_host));
+    Result r_pu   = aci_cmd_set_staticbuf(0x0468, proxy_user, sizeof(proxy_user));
+    Result r_pw   = aci_cmd_set_staticbuf(0x046A, proxy_pass, sizeof(proxy_pass));
     Result r_mtu  = aci_cmd_u32(0x046E, (u32)mtu);
 
     diag_log(0, true,

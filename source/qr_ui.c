@@ -341,8 +341,15 @@ bool ui_run_qr_scan_screen(const UiMainState *st, WifiProfile *out_profile) {
                         break;
                     }
                 }
-                (void)CAMU_SetReceiving(&c.ev_recv, c.cam_buf, PORT_CAM1,
-                                        CAM_W * CAM_H * sizeof(u16), (s16)c.transfer_unit);
+                Result r_next = CAMU_SetReceiving(&c.ev_recv, c.cam_buf, PORT_CAM1,
+                                                  CAM_W * CAM_H * sizeof(u16), (s16)c.transfer_unit);
+                if (R_FAILED(r_next)) {
+                    CAMU_ClearBuffer(PORT_CAM1);
+                    if (R_SUCCEEDED(CAMU_SetReceiving(&c.ev_recv, c.cam_buf, PORT_CAM1,
+                                                      CAM_W * CAM_H * sizeof(u16), (s16)c.transfer_unit))) {
+                        (void)CAMU_StartCapture(PORT_CAM1);
+                    }
+                }
             } else if (idx == 1) {
                 if (c.ev_recv) { svcCloseHandle(c.ev_recv); c.ev_recv = 0; }
                 CAMU_ClearBuffer(PORT_CAM1);
