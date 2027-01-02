@@ -1,10 +1,13 @@
 #include "ui_c2d.h"
 #include "app_i18n.h"
 #include "ctr_i18n_c2d.h"
+#include "ctr_xfont.h"
 #ifdef POCKLET_APPLET
 #include "pocklet/fs.h"
+#include "pocklet/xfont.h"
 #endif
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -161,6 +164,7 @@ static const UiTheme k_theme_light = {
 };
 
 static bool              s_ready       = false;
+static bool              s_xfont_ready = false;
 static C3D_RenderTarget *s_top         = NULL;
 static C3D_RenderTarget *s_bot         = NULL;
 static C2D_TextBuf       s_tbuf        = NULL;
@@ -200,16 +204,69 @@ static u32 next_utf8_cp(const char **p) {
     return 0xFFFD;
 }
 
-static float glyph_advance(u32 cp, float scale) {
-    if (!s_font) return 7.0f;
-    int idx = C2D_FontGlyphIndexFromCodePoint(s_font, cp);
-    charWidthInfo_s *cw = C2D_FontGetCharWidthInfo(s_font, idx);
-    if (cw) {
-        return (float)cw->charWidth * scale;
-    }
+static bool font_has_cp(u32 cp) {
+    if (!s_font || cp > 0xFFFFU) return false;
     FINF_s *finf = C2D_FontGetInfo(s_font);
-    if (finf && finf->defaultWidth.charWidth > 0) {
-        return (float)finf->defaultWidth.charWidth * scale;
+    if (!finf) return false;
+    int idx = C2D_FontGlyphIndexFromCodePoint(s_font, cp);
+    return (idx >= 0 && idx != 0xFFFF && idx != (int)finf->alterCharIndex);
+}
+
+static bool xfont_find_cp(u32 cp, CtrXfontId *out_f, int *out_g) {
+    if (!s_xfont_ready || cp > 0xFFFFU) return false;
+    CtrXfontId order[CTR_XFONT_COUNT];
+    ctr_xfont_order_for_lang(ctr_i18n_active_code(), order);
+    for (int i = 0; i < CTR_XFONT_COUNT; i++) {
+        int g = ctr_xfont_glyph(order[i], cp);
+        if (g >= 0) {
+            if (out_f) *out_f = order[i];
+            if (out_g) *out_g = g;
+            return true;
+        }
+    }
+    return false;
+}
+
+static float xfont_scale_for_px(CtrXfontId f, float target_px) {
+    FINF_s *xf_finf = ctr_xfont_info(f);
+    float lf = (xf_finf && xf_finf->lineFeed > 0) ? (float)xf_finf->lineFeed : 30.0f;
+    return target_px / lf;
+}
+
+static float font_baseline_px(float scale) {
+    if (s_font) {
+        FINF_s *finf = C2D_FontGetInfo(s_font);
+        if (finf && finf->tglp && finf->tglp->baselinePos > 0) {
+            return (float)finf->tglp->baselinePos * scale;
+        }
+    }
+    return 20.0f * scale;
+}
+
+static float glyph_advance(u32 cp, float target_px, float scale) {
+    if (font_has_cp(cp)) {
+        int idx = C2D_FontGlyphIndexFromCodePoint(s_font, cp);
+        charWidthInfo_s *cw = C2D_FontGetCharWidthInfo(s_font, idx);
+        if (cw) {
+            return (float)cw->charWidth * scale;
+        }
+    }
+    CtrXfontId xf = CTR_XFONT_STD;
+    int xg = -1;
+    if (xfont_find_cp(cp, &xf, &xg)) {
+        float xf_scale = xfont_scale_for_px(xf, target_px);
+        return ctr_xfont_draw_glyph(xf, xg, 0.0f, 0.0f, 0.5f, xf_scale, xf_scale, 0.0f, 0U, true);
+    }
+    if (s_font) {
+        int idx = C2D_FontGlyphIndexFromCodePoint(s_font, cp);
+        charWidthInfo_s *cw = C2D_FontGetCharWidthInfo(s_font, idx);
+        if (cw) {
+            return (float)cw->charWidth * scale;
+        }
+        FINF_s *finf = C2D_FontGetInfo(s_font);
+        if (finf && finf->defaultWidth.charWidth > 0) {
+            return (float)finf->defaultWidth.charWidth * scale;
+        }
     }
     return 7.0f;
 }
@@ -273,12 +330,28 @@ bool ui_c2d_init(void) {
 
     s_ready = (s_top != NULL && s_bot != NULL && s_tbuf != NULL);
     if (s_ready) {
+#ifdef POCKLET_APPLET
+        /* Read-only shared cache mode: zero NAND mount permissions, safe for 1.5 MiB linear heap. */
+        s_xfont_ready = pocklet_xfont_init_applet();
+#else
+        CtrXfontConfig xf_cfg;
+        ctr_xfont_config_default(&xf_cfg);
+        s_xfont_ready = ctr_xfont_init(&xf_cfg);
+#endif
         ui_c2d_reload_font();
     }
     return s_ready;
 }
 
 void ui_c2d_exit(void) {
+    if (s_xfont_ready) {
+#ifdef POCKLET_APPLET
+        pocklet_xfont_exit();
+#else
+        ctr_xfont_exit();
+#endif
+        s_xfont_ready = false;
+    }
     if (s_tbuf) {
         C2D_TextBufClear(s_tbuf);
     }
@@ -328,6 +401,13 @@ const UiTheme *ui_c2d_theme(void) {
 
 void ui_c2d_frame_begin(void) {
     if (!s_ready) return;
+    if (s_xfont_ready) {
+#ifdef POCKLET_APPLET
+        pocklet_xfont_frame();
+#else
+        ctr_xfont_frame();
+#endif
+    }
     C2D_TextBufClear(s_tbuf);
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 }
@@ -405,21 +485,94 @@ float ui_c2d_measure_text(const char *utf8, float target_px) {
         u32 cp = next_utf8_cp(&p);
         if (!cp || cp == '\n') break;
         if (cp == '\r') continue;
-        w += glyph_advance(cp, scale);
+        w += glyph_advance(cp, target_px, scale);
     }
     return w;
 }
 
-static void draw_parsed_str(float x, float y, float scale, u32 color, const char *s) {
-    if (!s || !s[0] || !s_tbuf) return;
+static void draw_c2d_slice(float x, float y, float scale, u32 color, const char *s, size_t len) {
+    if (!s || len == 0U || !s_tbuf) return;
+    char stack_buf[128];
+    char *tmp = (len < sizeof(stack_buf)) ? stack_buf : (char *)malloc(len + 1U);
+    if (!tmp) return;
+    memcpy(tmp, s, len);
+    tmp[len] = '\0';
+
     C2D_Text txt;
     if (s_font) {
-        C2D_TextFontParse(&txt, s_font, s_tbuf, s);
+        C2D_TextFontParse(&txt, s_font, s_tbuf, tmp);
     } else {
-        C2D_TextParse(&txt, s_tbuf, s);
+        C2D_TextParse(&txt, s_tbuf, tmp);
     }
     C2D_TextOptimize(&txt);
     C2D_DrawText(&txt, C2D_WithColor, x, y, 0.5f, scale, scale, color);
+    if (tmp != stack_buf) free(tmp);
+}
+
+static void draw_parsed_str(float x, float y, float target_px, float scale, u32 color, const char *s) {
+    if (!s || !s[0] || !s_tbuf) return;
+
+    /* Fast path: when xfont is inactive or all glyphs exist in s_font, draw in one C2D run */
+    bool needs_xfont = false;
+    if (s_xfont_ready) {
+        const char *scan = s;
+        while (*scan) {
+            u32 cp = next_utf8_cp(&scan);
+            if (!cp) break;
+            if (!font_has_cp(cp) && xfont_find_cp(cp, NULL, NULL)) {
+                needs_xfont = true;
+                break;
+            }
+        }
+    }
+
+    if (!needs_xfont) {
+        C2D_Text txt;
+        if (s_font) {
+            C2D_TextFontParse(&txt, s_font, s_tbuf, s);
+        } else {
+            C2D_TextParse(&txt, s_tbuf, s);
+        }
+        C2D_TextOptimize(&txt);
+        C2D_DrawText(&txt, C2D_WithColor, x, y, 0.5f, scale, scale, color);
+        return;
+    }
+
+    /* Mixed-script path: batch s_font runs and stream missing CJK/KR glyphs via ctr-xfont */
+    float cur_x    = x;
+    float base_px  = font_baseline_px(scale);
+    const char *p  = s;
+    const char *run_start = p;
+    float run_w    = 0.0f;
+
+    while (*p) {
+        const char *prev = p;
+        u32 cp = next_utf8_cp(&p);
+        if (!cp) break;
+
+        if (!font_has_cp(cp)) {
+            CtrXfontId xf = CTR_XFONT_STD;
+            int xg = -1;
+            if (xfont_find_cp(cp, &xf, &xg)) {
+                if (prev > run_start) {
+                    draw_c2d_slice(cur_x, y, scale, color, run_start, (size_t)(prev - run_start));
+                    cur_x += run_w;
+                }
+                float xf_scale = xfont_scale_for_px(xf, target_px);
+                cur_x += ctr_xfont_draw_glyph(xf, xg, cur_x, y, 0.5f, xf_scale, xf_scale,
+                                              base_px, color, false);
+                run_start = p;
+                run_w = 0.0f;
+                continue;
+            }
+        }
+
+        run_w += glyph_advance(cp, target_px, scale);
+    }
+
+    if (p > run_start) {
+        draw_c2d_slice(cur_x, y, scale, color, run_start, (size_t)(p - run_start));
+    }
 }
 
 void ui_c2d_draw_line(float x, float y, float max_w, float target_px, u32 color, const char *utf8) {
@@ -436,16 +589,16 @@ void ui_c2d_draw_line(float x, float y, float max_w, float target_px, u32 color,
             has_nl = true;
             break;
         }
-        total_w += glyph_advance(cp, scale);
+        total_w += glyph_advance(cp, target_px, scale);
     }
 
     if (!has_nl && total_w <= max_w) {
-        draw_parsed_str(x, y, scale, color, utf8);
+        draw_parsed_str(x, y, target_px, scale, color, utf8);
         return;
     }
 
     /* Truncate cleanly at UTF-8 codepoint boundary with ".." ellipsis */
-    float ell_w = glyph_advance('.', scale) * 2.0f;
+    float ell_w = glyph_advance('.', target_px, scale) * 2.0f;
     bool clip   = (total_w > max_w);
     float limit = clip ? (max_w - ell_w) : max_w;
     if (limit < 0.0f) limit = 0.0f;
@@ -459,7 +612,7 @@ void ui_c2d_draw_line(float x, float y, float max_w, float target_px, u32 color,
         u32 cp = next_utf8_cp(&p);
         if (!cp || cp == '\n') break;
         if (cp == '\r') continue;
-        float adv = glyph_advance(cp, scale);
+        float adv = glyph_advance(cp, target_px, scale);
         if (cur_w + adv > limit) {
             break;
         }
@@ -474,7 +627,7 @@ void ui_c2d_draw_line(float x, float y, float max_w, float target_px, u32 color,
         buf[pos++] = '.';
     }
     buf[pos] = '\0';
-    draw_parsed_str(x, y, scale, color, buf);
+    draw_parsed_str(x, y, target_px, scale, color, buf);
 }
 
 void ui_c2d_draw_centered(float x, float y, float w, float h, float target_px, u32 color, const char *utf8) {
@@ -504,7 +657,7 @@ float ui_c2d_draw_text_wrapped(float x, float y, float max_w, float target_px, f
             u32 cp = next_utf8_cp(&p);
             if (cp == '\r') continue;
             if (cp == '\n') break;
-            float adv = glyph_advance(cp, scale);
+            float adv = glyph_advance(cp, target_px, scale);
             if (pos > 0 && cur_w + adv > max_w) {
                 p = before;
                 break;
@@ -520,7 +673,7 @@ float ui_c2d_draw_text_wrapped(float x, float y, float max_w, float target_px, f
         }
         line[pos] = '\0';
         if (pos > 0) {
-            draw_parsed_str(x, cy, scale, color, line);
+            draw_parsed_str(x, cy, target_px, scale, color, line);
         }
         cy += line_step;
     }

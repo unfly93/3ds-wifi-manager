@@ -18,6 +18,10 @@ CTR_I18N_ENABLE_3DS := 1
 CTR_I18N_ENABLE_C2D := 1
 include $(CTR_I18N_DIR)/ctr_i18n.mk
 
+CTR_XFONT_DIR        := third_party/ctr-xfont
+CTR_XFONT_ENABLE_3DS := 1
+include $(CTR_XFONT_DIR)/ctr_xfont.mk
+
 I18N_IDS_H  := $(BUILD)/app_i18n_ids.h
 I18N_DATA_C := $(BUILD)/app_i18n_data.c
 
@@ -26,7 +30,7 @@ LIBCTRU    ?= $(DEVKITPRO)/libctru
 ARCH       := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS     := -g -Wall -Wextra -Wno-unused-parameter -O2 -std=gnu11 \
               -mword-relocations -fomit-frame-pointer -ffunction-sections $(ARCH) \
-              $(CTR_I18N_INCLUDES) -I$(BUILD) -I$(LIBCTRU)/include -I$(SOURCES) -Ithird_party/quirc -D__3DS__
+              $(CTR_I18N_INCLUDES) $(CTR_XFONT_INCLUDES) -I$(BUILD) -I$(LIBCTRU)/include -I$(SOURCES) -Ithird_party/quirc -D__3DS__
 QUIRC_CFLAGS := $(CFLAGS) -Wno-sign-compare -Wno-maybe-uninitialized -Wno-old-style-declaration -Wno-type-limits
 LDFLAGS    := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBS       := -L$(LIBCTRU)/lib -lcitro2d -lcitro3d -lctru -lm
@@ -36,11 +40,12 @@ OFILES        := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
 QUIRC_SRCS    := $(wildcard third_party/quirc/*.c)
 QUIRC_OBJS    := $(patsubst third_party/quirc/%.c,$(BUILD)/quirc_%.o,$(QUIRC_SRCS))
 I18N_LIB_OBJS := $(patsubst %.c,$(BUILD)/i18n_%.o,$(notdir $(CTR_I18N_SRCS)))
+XFONT_OBJS    := $(patsubst %.c,$(BUILD)/xfont_%.o,$(notdir $(CTR_XFONT_SRCS)))
 I18N_DATA_OBJ := $(BUILD)/app_i18n_data.o
-ALL_OBJS      := $(OFILES) $(QUIRC_OBJS) $(I18N_LIB_OBJS) $(I18N_DATA_OBJ)
+ALL_OBJS      := $(OFILES) $(QUIRC_OBJS) $(I18N_LIB_OBJS) $(XFONT_OBJS) $(I18N_DATA_OBJ)
 ROMFS_FILES   := $(shell find $(ROMFS) -type f 2>/dev/null)
 
-vpath %.c $(sort $(dir $(CTR_I18N_SRCS)))
+vpath %.c $(sort $(dir $(CTR_I18N_SRCS) $(CTR_XFONT_SRCS)))
 
 ICON_SRC   := $(firstword $(wildcard $(ROMFS)/icon.png icon.png $(LIBCTRU)/default_icon.png))
 RSF_FILE   := app.rsf
@@ -156,6 +161,9 @@ $(BUILD)/quirc_%.o: third_party/quirc/%.c | $(BUILD)
 	$(CC) $(QUIRC_CFLAGS) -c $< -o $@
 
 $(BUILD)/i18n_%.o: %.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/xfont_%.o: %.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(I18N_DATA_OBJ): $(I18N_DATA_C) | $(BUILD)
