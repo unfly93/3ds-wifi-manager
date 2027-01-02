@@ -1095,9 +1095,9 @@ int main(int argc, char **argv) {
 
     gfxInitDefault();
 #ifdef POCKLET_APPLET
-    /* System Applet mode (Pocklet): NotUseRomFS=1, no ptm:sysm / mcu::HWC permission */
+    /* System Applet mode (Pocklet): NotUseRomFS=1, no ptm:sysm; mcu:hwc is granted in manifest */
     bool romfs_ok = false;
-    bool mcu_ok   = false;
+    bool mcu_ok   = R_SUCCEEDED(mcuHwcInit());
 #else
     osSetSpeedupEnable(true);
     bool romfs_ok = R_SUCCEEDED(romfsInit());

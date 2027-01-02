@@ -88,35 +88,15 @@ test-host: $(BUILD)/test_host
 # ----------------------------------------------------------------------------
 POCKLET_ROOT       ?= /home/Pocklet
 POCKLET_BUILD      := $(BUILD)/pocklet
-POCKLET_RSF        := $(POCKLET_ROOT)/rsf/pocklet_base.rsf
-POCKLET_LIB        := $(POCKLET_ROOT)/sdk/lib/libpocklet.a
+POCKLET_DATA_STAGE := $(POCKLET_BUILD)/data_stage
 POCKLET_MANIFEST   := pocklet/manifest.json
-POCKLET_CFLAGS     := $(CFLAGS) -DPOCKLET_APPLET -I$(POCKLET_ROOT)/sdk/include -fdata-sections
+-include $(POCKLET_ROOT)/sdk/pocklet_vars.mk
+
+POCKLET_CFLAGS     := $(CFLAGS) $(POCKLET_CPPFLAGS) -fdata-sections
 POCKLET_QUIRC_CF   := $(QUIRC_CFLAGS) -DPOCKLET_APPLET -fdata-sections
-POCKLET_WRAP_FLAGS := \
-	-Wl,--wrap=aptSendCommand \
-	-Wl,--wrap=aptInit \
-	-Wl,--wrap=aptExit \
-	-Wl,--wrap=aptMainLoop \
-	-Wl,--wrap=aptLaunchLibraryApplet \
-	-Wl,--wrap=aptSetMessageCallback \
-	-Wl,--wrap=aptHook \
-	-Wl,--wrap=aptUnhook \
-	-Wl,--wrap=aptIsActive \
-	-Wl,--wrap=aptShouldClose \
-	-Wl,--wrap=aptSetSleepAllowed \
-	-Wl,--wrap=aptIsSleepAllowed \
-	-Wl,--wrap=aptHandleSleep \
-	-Wl,--wrap=aptIsHomeAllowed \
-	-Wl,--wrap=aptSetHomeAllowed \
-	-Wl,--wrap=BufInfo_Add \
-	-Wl,--wrap=gfxExit \
-	-Wl,--wrap=gspInit \
-	-Wl,--wrap=svcSendSyncRequest
-POCKLET_FORCE_SYMS := -Wl,-u,__appInit -Wl,-u,__appExit -Wl,-u,__system_allocateHeaps
 POCKLET_LDFLAGS    := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(POCKLET_BUILD)/$(TARGET).map \
-                      -Wl,--gc-sections $(POCKLET_FORCE_SYMS) $(POCKLET_WRAP_FLAGS)
-POCKLET_LIBS       := -L$(LIBCTRU)/lib -Wl,--start-group $(POCKLET_LIB) -lcitro2d -lcitro3d -lctru -Wl,--end-group -lm
+                      $(POCKLET_LDFLAGS_BASE)
+POCKLET_LIBS       := -L$(LIBCTRU)/lib $(POCKLET_LDLIBS) -lm
 
 POCKLET_OFILES     := $(patsubst $(SOURCES)/%.c,$(POCKLET_BUILD)/%.o,$(CFILES))
 POCKLET_QUIRC_OBJS := $(patsubst third_party/quirc/%.c,$(POCKLET_BUILD)/quirc_%.o,$(QUIRC_SRCS))
@@ -140,6 +120,9 @@ $(POCKLET_DATA_OBJ): $(I18N_DATA_C) | $(POCKLET_BUILD)
 	$(CC) $(POCKLET_CFLAGS) -c $< -o $@
 
 $(POCKLET_BUILD)/$(TARGET).elf: $(POCKLET_ALL_OBJS)
+	@if [ -z "$(strip $(POCKLET_LIB))" ] || [ ! -f "$(POCKLET_ROOT)/sdk/pocklet_vars.mk" ]; then \
+		echo "[ERR] Pocklet SDK not found at POCKLET_ROOT=$(POCKLET_ROOT)"; exit 1; \
+	fi
 	@if [ ! -f "$(POCKLET_LIB)" ]; then $(MAKE) -C "$(POCKLET_ROOT)/sdk"; fi
 	$(CC) $(POCKLET_LDFLAGS) $(POCKLET_ALL_OBJS) $(POCKLET_LIBS) -o $@
 
@@ -147,14 +130,17 @@ $(POCKLET_BUILD)/$(TARGET).cxi: $(POCKLET_BUILD)/$(TARGET).elf $(POCKLET_RSF)
 	@if [ -z "$(strip $(MAKEROM))" ]; then echo "[ERR] makerom required for pocklet target"; exit 1; fi
 	$(MAKEROM) -f ncch -rsf $(POCKLET_RSF) -elf $(POCKLET_BUILD)/$(TARGET).elf -o $@
 
-pocklet: $(POCKLET_BUILD)/$(TARGET).cxi $(POCKLET_MANIFEST) | $(OUTPUT)
+pocklet: $(POCKLET_BUILD)/$(TARGET).cxi $(POCKLET_MANIFEST) $(ROMFS)/fonts/ui.bcfnt | $(OUTPUT)
+	@rm -rf $(POCKLET_DATA_STAGE) && mkdir -p $(POCKLET_DATA_STAGE)/fonts
+	@cp $(ROMFS)/fonts/ui.bcfnt $(POCKLET_DATA_STAGE)/fonts/ui.bcfnt
 	@ICON_OPT=""; \
 	if [ -f "icon.png" ]; then ICON_OPT="--icon-png icon.png"; fi; \
-	$(CTR_I18N_PYTHON) $(POCKLET_ROOT)/tools/pack_pocklet.py \
+	$(CTR_I18N_PYTHON) $(POCKLET_PACK_TOOL) \
 		--cxi $(POCKLET_BUILD)/$(TARGET).cxi \
 		--manifest $(POCKLET_MANIFEST) $$ICON_OPT \
+		--data-dir $(POCKLET_DATA_STAGE) \
 		--out $(OUTPUT)/$(TARGET).pocklet
-	$(CTR_I18N_PYTHON) $(POCKLET_ROOT)/tools/pack_pocklet.py --verify $(OUTPUT)/$(TARGET).pocklet
+	$(CTR_I18N_PYTHON) $(POCKLET_PACK_TOOL) --verify $(OUTPUT)/$(TARGET).pocklet
 	@echo "[OK] Built $(OUTPUT)/$(TARGET).pocklet"
 
 $(BUILD):

@@ -17,6 +17,7 @@
   "memory_profile": {
     "app_heap_kb": 3072,
     "linear_heap_kb": 2048,
+    "stack_kb": 64,
     "o3ds_extmem_compatible": true
   },
   "permissions": [
@@ -25,7 +26,8 @@
     "ac:net",
     "cam:scan",
     "cfg:wifi_write",
-    "ptm:status"
+    "ptm:status",
+    "mcu:hwc"
   ],
   "handlers": []
 }

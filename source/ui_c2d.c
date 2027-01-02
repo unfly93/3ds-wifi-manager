@@ -1,6 +1,9 @@
 #include "ui_c2d.h"
 #include "app_i18n.h"
 #include "ctr_i18n_c2d.h"
+#ifdef POCKLET_APPLET
+#include "pocklet/fs.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -9,10 +12,12 @@
 #define UI_RGBA(r, g, b, a) \
     ((u32)(r) | ((u32)(g) << 8) | ((u32)(b) << 16) | ((u32)(a) << 24))
 
+#ifndef POCKLET_APPLET
 static const char *const k_fallback_fonts[] = {
     "sdmc:/3ds/wifi-manager/fonts/ui.bcfnt",
     "romfs:/fonts/ui.bcfnt"
 };
+#endif
 
 static const UiTheme k_theme_dark = {
     .top_bg             = UI_RGBA(16, 20, 28, 255),
@@ -223,11 +228,27 @@ void ui_c2d_reload_font(void) {
     }
 
     s_font_fb_idx = -1;
+#ifdef POCKLET_APPLET
+    char pocklet_font[POCKLET_PATH_MAX];
+    const char *pocklet_fallbacks[2];
+    size_t fb_count = 0u;
+    pocklet_fallbacks[fb_count++] = "sdmc:/3ds/wifi-manager/fonts/ui.bcfnt";
+    if (pocklet_fs_data_path(pocklet_font, sizeof(pocklet_font),
+                             "com.unfly.3ds-wifi-manager", "fonts/ui.bcfnt")) {
+        pocklet_fallbacks[fb_count++] = pocklet_font;
+    }
+    s_font = ctr_i18n_c2d_load_font_chain_ex(
+        ctr_i18n_active_code(),
+        pocklet_fallbacks,
+        fb_count,
+        &s_font_fb_idx);
+#else
     s_font = ctr_i18n_c2d_load_font_chain_ex(
         ctr_i18n_active_code(),
         k_fallback_fonts,
         sizeof(k_fallback_fonts) / sizeof(k_fallback_fonts[0]),
         &s_font_fb_idx);
+#endif
 
     s_line_feed = 30.0f;
     if (s_font) {
