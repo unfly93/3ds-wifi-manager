@@ -1,5 +1,4 @@
 #include "app_i18n.h"
-#include "font12.h"
 #include "profiles.h"
 #include "ui.h"
 #include "wifi_cfg.h"
@@ -548,6 +547,7 @@ static void action_confirm_move(AppCtx *ctx) {
 
 static void action_cycle_lang(void) {
     if (!app_i18n_cycle_next()) return;
+    ui_reload_font();
     char label_buf[CTR_I18N_CODE_MAX];
     const char *pref = app_i18n_current_pref();
     if (strcasecmp(pref, "auto") == 0) {
@@ -557,6 +557,14 @@ static void action_cycle_lang(void) {
         const char *lbl = app_i18n_option_label(pref, label_buf, sizeof(label_buf));
         ui_log(UI_LOG_OK, TR(STR_LOG_LANG_CHANGED), lbl);
     }
+    ui_log(UI_LOG_INFO, TR(STR_LOG_FONT_LOADED), ui_font_source_label(), ctr_i18n_active_code());
+}
+
+static void action_toggle_theme(void) {
+    AppThemeId next = app_settings_toggle_theme();
+    ui_set_theme((int)next);
+    ui_log(UI_LOG_OK, TR(STR_LOG_THEME_CHANGED),
+           TR(next == APP_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK));
 }
 
 /* Dispatch handler for dedicated Quick DNS screen */
@@ -628,11 +636,6 @@ static void on_dns_dispatch(UiDnsOp op, int scope, int preset_idx, void *user_ct
     }
 }
 
-static void reset_double_buffering(void) {
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-}
-
 static void on_wifi_diag_log(int level, bool file_only, const char *msg) {
     UiLogLevel lvl = (level >= 0 && level <= 3) ? (UiLogLevel)level : UI_LOG_INFO;
     if (file_only) ui_log_file(lvl, "%s", msg);
@@ -644,21 +647,20 @@ int main(int argc, char **argv) {
     (void)argv;
 
     gfxInitDefault();
-    reset_double_buffering();
     osSetSpeedupEnable(true);
 
     bool romfs_ok = R_SUCCEEDED(romfsInit());
-    if (romfs_ok) {
-        font12_init("romfs:/font12.bin");
-    }
-    bool mcu_ok = R_SUCCEEDED(mcuHwcInit());
-    ui_init(mcu_ok);
+    bool mcu_ok   = R_SUCCEEDED(mcuHwcInit());
 
-    /* Enable SD debug.log, i18n, and diagnostic callbacks BEFORE service init */
+    /* Load persisted language & theme BEFORE citro2d font init so Layer 3 probes the active locale */
     profiles_ensure_dir(WIFI_MANAGER_DIR);
     app_i18n_init();
+
+    ui_set_theme((int)app_settings_get_theme());
+    ui_init(mcu_ok);
     ui_log_init_file();
     wifi_cfg_set_logger(on_wifi_diag_log);
+    ui_log(UI_LOG_INFO, TR(STR_LOG_FONT_LOADED), ui_font_source_label(), ctr_i18n_active_code());
 
     AppCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
@@ -722,7 +724,6 @@ int main(int argc, char **argv) {
     dns_presets_load_file(&ctx.dns_presets, WIFI_DNS_PATH, true, err, sizeof(err));
     ctx.selected = 0;
 
-    int dirty = 2;
     u64 last_status_poll = osGetTime();
 
     while (aptMainLoop()) {
@@ -734,17 +735,12 @@ int main(int argc, char **argv) {
             /* ---------------- Move mode: preview only, A commits, B reverts ---------------- */
             if (kDown & KEY_UP) {
                 ctx.selected = ev_move_cyclic(&ctx.ev, ctx.selected, -1);
-                dirty = 2;
             } else if (kDown & KEY_DOWN) {
                 ctx.selected = ev_move_cyclic(&ctx.ev, ctx.selected, +1);
-                dirty = 2;
             } else if (kDown & KEY_A) {
                 action_confirm_move(&ctx);
-                reset_double_buffering();
-                dirty = 2;
             } else if (kDown & KEY_B) {
                 action_cancel_move(&ctx);
-                dirty = 2;
             }
         } else {
             /* ---------------- Browse mode ---------------- */
@@ -758,12 +754,9 @@ int main(int argc, char **argv) {
                 switch (act) {
                     case UI_ACT_NEW:
                         action_new(&ctx);
-                        reset_double_buffering();
-                        dirty = 2;
                         break;
                     case UI_ACT_COPY:
                         action_copy(&ctx);
-                        dirty = 2;
                         break;
                     case UI_ACT_DNS: {
                         UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
@@ -773,18 +766,17 @@ int main(int argc, char **argv) {
                         ui_run_dns_screen(&st, &ctx.dns_presets, scope, on_dns_dispatch, &ctx);
                         wifi_slots_load_all(ctx.slots);
                         sync_entries_from_slots(&ctx);
-                        reset_double_buffering();
-                        dirty = 2;
                         break;
                     }
                     case UI_ACT_LANG:
                         action_cycle_lang();
-                        dirty = 2;
+                        break;
+                    case UI_ACT_THEME:
+                        action_toggle_theme();
                         break;
                     case UI_ACT_ROW:
                         if (tapped_row >= 0 && tapped_row < count) {
                             ctx.selected = tapped_row;
-                            dirty = 2;
                         }
                         break;
                     default:
@@ -796,35 +788,25 @@ int main(int argc, char **argv) {
             if (count > 0) {
                 if (kDown & KEY_UP) {
                     ctx.selected = (ctx.selected + count - 1) % count;
-                    dirty = 2;
                 } else if (kDown & KEY_DOWN) {
                     ctx.selected = (ctx.selected + 1) % count;
-                    dirty = 2;
                 } else if (kDown & KEY_L) {
                     ctx.selected -= ui_main_page_rows();
                     if (ctx.selected < 0) ctx.selected = 0;
-                    dirty = 2;
                 } else if (kDown & KEY_R) {
                     ctx.selected += ui_main_page_rows();
                     if (ctx.selected > count - 1) ctx.selected = count - 1;
-                    dirty = 2;
                 }
             }
 
             if (kDown & KEY_A) {
                 action_edit(&ctx);
-                reset_double_buffering();
-                dirty = 2;
             } else if (kDown & KEY_X) {
                 action_begin_move(&ctx);
-                dirty = 2;
             } else if (kDown & KEY_Y) {
                 action_connect(&ctx);
-                reset_double_buffering();
-                dirty = 2;
             } else if (kDown & KEY_SELECT) {
                 action_delete(&ctx);
-                dirty = 2;
             }
         }
 
@@ -832,16 +814,10 @@ int main(int argc, char **argv) {
         if (now - last_status_poll >= 3000ULL) {
             last_status_poll = now;
             wifi_net_query_status(&ctx.net);
-            dirty = 2;
         }
 
-        if (dirty > 0) {
-            dirty--;
-            UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
-            ui_render_main(&st);
-        }
-
-        gspWaitForVBlank();
+        UiMainState st = make_ui_state(&ctx, NULL, 0.0f);
+        ui_render_main(&st);
     }
 
     ev_free(&ctx.ev);
@@ -849,8 +825,8 @@ int main(int argc, char **argv) {
     dns_list_free(&ctx.dns_presets);
     wifi_net_exit();
     wifi_cfg_exit();
+    ui_exit();
     if (mcu_ok) mcuHwcExit();
-    font12_exit();
     if (romfs_ok) romfsExit();
     gfxExit();
     return 0;

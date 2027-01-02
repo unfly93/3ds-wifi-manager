@@ -1,6 +1,6 @@
 #include "ui.h"
 #include "app_i18n.h"
-#include "font12.h"
+#include "ui_c2d.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,40 +8,8 @@
 #include <sys/stat.h>
 #include <time.h>
 
-/* ============================================================================
- * Palette (3DSDrop dark slate & ocean blue visual language)
- * ============================================================================ */
-#define COL_TOP_BG      RGB8(16, 20, 28)
-#define COL_BOT_BG      RGB8(20, 24, 34)
-#define COL_HEADER_BG   RGB8(36, 78, 130)
-#define COL_CARD_BG     RGB8(24, 30, 42)
-#define COL_CARD_ALT    RGB8(28, 35, 49)
-#define COL_CARD_BD     RGB8(45, 55, 75)
-#define COL_BTN_BG      RGB8(32, 39, 54)
-#define COL_BTN_BD      RGB8(62, 74, 98)
-
-#define COL_BLUE_BG     RGB8(37, 99, 235)
-#define COL_BLUE_BD     RGB8(147, 197, 253)
-#define COL_GREEN_BG    RGB8(16, 135, 100)
-#define COL_GREEN_BD    RGB8(110, 231, 183)
-#define COL_PURPLE_BG   RGB8(124, 58, 237)
-#define COL_PURPLE_BD   RGB8(196, 181, 253)
-#define COL_AMBER_BG    RGB8(154, 72, 12)
-#define COL_AMBER_BD    RGB8(253, 186, 116)
-#define COL_TEAL_BG     RGB8(15, 118, 110)
-#define COL_TEAL_BD     RGB8(94, 234, 212)
-#define COL_RED_BG      RGB8(185, 28, 28)
-#define COL_RED_BD      RGB8(252, 165, 165)
-
-#define COL_TEXT_MAIN   RGB8(240, 245, 252)
-#define COL_TEXT_SUB    RGB8(205, 215, 230)
-#define COL_TEXT_MUTED  RGB8(148, 163, 184)
-#define COL_TEXT_OK     RGB8(110, 231, 183)
-#define COL_TEXT_INFO   RGB8(147, 197, 253)
-#define COL_TEXT_WARN   RGB8(251, 191, 36)
-#define COL_TEXT_ERR    RGB8(248, 113, 113)
-
-#define MAIN_LIST_ROWS  7
+#define MAIN_LIST_ROWS  6
+#define DNS_LIST_ROWS   7
 #define LOG_CAP         16
 #define LOG_MAIN_LINES  6
 #define LOG_FILE_MAX    (128 * 1024)
@@ -52,9 +20,9 @@ typedef struct {
 } UiLogEntry;
 
 static UiLogEntry s_logs[LOG_CAP];
-static int        s_log_count     = 0;
-static bool       s_mcu_ready     = false;
-static bool       s_log_file_ok   = false;
+static int        s_log_count   = 0;
+static bool       s_mcu_ready   = false;
+static bool       s_log_file_ok = false;
 
 static const char *log_level_tag(UiLogLevel lvl) {
     switch (lvl) {
@@ -85,6 +53,27 @@ void ui_init(bool mcu_ready) {
     s_log_count   = 0;
     s_log_file_ok = false;
     memset(s_logs, 0, sizeof(s_logs));
+    ui_c2d_init();
+}
+
+void ui_exit(void) {
+    ui_c2d_exit();
+}
+
+void ui_reload_font(void) {
+    ui_c2d_reload_font();
+}
+
+const char *ui_font_source_label(void) {
+    return ui_c2d_font_source_label();
+}
+
+void ui_set_theme(int theme_id) {
+    ui_c2d_set_theme(theme_id == UI_THEME_LIGHT ? UI_THEME_LIGHT : UI_THEME_DARK);
+}
+
+int ui_get_theme(void) {
+    return (int)ui_c2d_get_theme();
 }
 
 void ui_log_init_file(void) {
@@ -104,7 +93,7 @@ void ui_log_init_file(void) {
 
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
-    fprintf(fp, "\n=== 3DS Wi-Fi Manager v3.3.0-beta.1 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
+    fprintf(fp, "\n=== 3DS Wi-Fi Manager v4.0.0-m1 session %04d-%02d-%02d %02d:%02d:%02d ===\n",
             tm ? (tm->tm_year + 1900) : 0,
             tm ? (tm->tm_mon + 1)     : 0,
             tm ? tm->tm_mday          : 0,
@@ -145,18 +134,13 @@ void ui_log(UiLogLevel level, const char *fmt, ...) {
 }
 
 static u32 log_level_color(UiLogLevel lvl) {
+    const UiTheme *th = ui_c2d_theme();
     switch (lvl) {
-        case UI_LOG_OK:   return COL_TEXT_OK;
-        case UI_LOG_WARN: return COL_TEXT_WARN;
-        case UI_LOG_ERR:  return COL_TEXT_ERR;
-        default:          return COL_TEXT_INFO;
+        case UI_LOG_OK:   return th->text_ok;
+        case UI_LOG_WARN: return th->text_warn;
+        case UI_LOG_ERR:  return th->text_err;
+        default:          return th->text_info;
     }
-}
-
-static void draw_badge(gfxScreen_t scr, int x, int y, int w, int h,
-                       u32 bg, u32 bd, u32 fg, const char *label) {
-    fb_draw_card(scr, x, y, w, h, bg, bd);
-    font12_draw_centered(scr, x, y, w, h, fg, label);
 }
 
 static void format_hex_preview(const uint8_t *data, size_t len, char *out, size_t out_sz) {
@@ -181,32 +165,32 @@ static int calc_scroll_start(int selected, int total, int visible) {
  * Shared Top Header Bar (y=0..24) with integrated online IP status
  * ============================================================================ */
 static void draw_top_header_bar(const UiMainState *st) {
-    fb_fill_rect(GFX_TOP, 0, 0, 400, 240, COL_TOP_BG);
-    fb_fill_rect(GFX_TOP, 0, 0, 400, 24, COL_HEADER_BG);
-    font12_draw_line(GFX_TOP, 8, 6, 126, RGB8(255, 255, 255), "3DS Wi-Fi Manager");
+    const UiTheme *th = ui_c2d_theme();
+    ui_c2d_fill_rect(0, 0, 400, 24, th->header_bg);
+    ui_c2d_draw_line(8, 5, 126, UI_FONT_SM, th->header_text, "3DS Wi-Fi Manager");
 
     const char *svc = (st && st->cfg_svc) ? st->cfg_svc : "none";
     bool aci_ok = (st && st->aci_ready);
     bool svc_ok = (aci_ok || strcmp(svc, "none") != 0);
     const char *badge_txt = aci_ok ? "ac:i" : (svc_ok ? svc : TR(STR_BADGE_NO_PERM));
-    draw_badge(GFX_TOP, 134, 4, 38, 16,
-               aci_ok ? RGB8(22, 101, 52) : (svc_ok ? COL_AMBER_BG : COL_RED_BG),
-               aci_ok ? COL_GREEN_BD : (svc_ok ? COL_AMBER_BD : COL_RED_BD),
-               RGB8(255, 255, 255), badge_txt);
+    ui_c2d_draw_badge(134, 4, 38, 16,
+                      aci_ok ? th->svc_ok_bg : (svc_ok ? th->amber_bg : th->red_bg),
+                      aci_ok ? th->green_bd  : (svc_ok ? th->amber_bd : th->red_bd),
+                      th->badge_text, badge_txt);
 
     /* Live online indicator + IP integrated directly into header bar */
     const WifiConnectReport *net = st ? st->net : NULL;
     bool online = (net != NULL && net->connected);
-    fb_draw_wifi_bars(GFX_TOP, 178, 6, net ? net->wifi_strength : 0, online);
+    ui_c2d_draw_wifi_bars(178, 6, net ? net->wifi_strength : 0, online);
     if (online) {
         char ip_hdr[40];
         snprintf(ip_hdr, sizeof(ip_hdr), "%s", net->ip_str);
-        font12_draw_line(GFX_TOP, 196, 6, 114, COL_TEXT_OK, ip_hdr);
+        ui_c2d_draw_line(196, 5, 110, UI_FONT_SM, th->topbar_chg, ip_hdr);
     } else {
-        font12_draw_line(GFX_TOP, 196, 6, 114, COL_TEXT_WARN, TR(STR_STATUS_OFFLINE));
+        ui_c2d_draw_line(196, 5, 110, UI_FONT_SM, C2D_Color32(253, 224, 71, 255), TR(STR_STATUS_OFFLINE));
     }
 
-    fb_draw_topbar_status(s_mcu_ready);
+    ui_c2d_draw_topbar_status(s_mcu_ready);
 }
 
 /* ============================================================================
@@ -214,24 +198,26 @@ static void draw_top_header_bar(const UiMainState *st) {
  * highlight_slot: -1 none, 0..2 single slot, 3 = all slots
  * ============================================================================ */
 static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot) {
+    const UiTheme *th = ui_c2d_theme();
     draw_top_header_bar(st);
 
     /* 3 Spacious Horizontal NAND Slot Cards (y=30, h=76, x=10 / 139 / 268, w=122) */
     for (int i = 0; i < WIFI_SLOT_COUNT; i++) {
-        int x = 10 + i * 129;
-        int y = 30;
-        int w = 122;
-        int h = 76;
+        float x = 10.0f + i * 129.0f;
+        float y = 30.0f;
+        float w = 122.0f;
+        float h = 76.0f;
         bool is_target = (highlight_slot == i || highlight_slot == 3);
         bool changed   = (st && st->card_changed[i]);
         const WifiProfile *sp = st ? st->cards[i] : NULL;
 
-        u32 bd = changed ? COL_AMBER_BD : (is_target ? COL_BLUE_BD : COL_CARD_BD);
-        fb_draw_card(GFX_TOP, x, y, w, h,
-                     is_target ? RGB8(26, 37, 58) : COL_CARD_BG, bd);
+        u32 bd = changed ? th->amber_bd : (is_target ? th->blue_bd : th->card_bd);
+        ui_c2d_draw_card(x, y, w, h,
+                         is_target ? th->card_target_bg : th->card_bg, bd);
 
-        fb_fill_rect(GFX_TOP, x + 1, y + 1, w - 2, 19,
-                     changed ? COL_AMBER_BG : (is_target ? COL_BLUE_BG : RGB8(30, 38, 54)));
+        u32 hdr_bg = changed ? th->amber_bg : (is_target ? th->blue_bg : th->card_hdr_bg);
+        u32 hdr_fg = (changed || is_target) ? th->badge_text : th->text_main;
+        ui_c2d_fill_rect(x + 1, y + 1, w - 2, 19, hdr_bg);
 
         char hdr[32];
         if (changed) {
@@ -241,16 +227,16 @@ static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot)
         } else {
             snprintf(hdr, sizeof(hdr), TR(STR_SLOT_CARD_TITLE), i + 1);
         }
-        font12_draw_line(GFX_TOP, x + 5, y + 4, w - 10, RGB8(255, 255, 255), hdr);
+        ui_c2d_draw_line(x + 5, y + 3, w - 10, UI_FONT_XS, hdr_fg, hdr);
 
         if (sp) {
-            font12_draw_line(GFX_TOP, x + 6, y + 25, w - 12, COL_TEXT_MAIN, (const char *)sp->ssid);
+            ui_c2d_draw_line(x + 6, y + 24, w - 12, UI_FONT_SM, th->text_main, (const char *)sp->ssid);
 
             char meta[48];
             snprintf(meta, sizeof(meta), "%s · %s",
                      wifi_security_short_name(sp->security),
                      sp->dhcp ? "DHCP" : TR(STR_VAL_STATIC));
-            font12_draw_line(GFX_TOP, x + 6, y + 42, w - 12, COL_TEXT_SUB, meta);
+            ui_c2d_draw_line(x + 6, y + 41, w - 12, UI_FONT_XS, th->text_sub, meta);
 
             char sub[80];
             if (!sp->auto_dns) {
@@ -258,18 +244,18 @@ static void draw_top_header_and_slots(const UiMainState *st, int highlight_slot)
                 profiles_format_ipv4(sp->dns1, d1);
                 snprintf(sub, sizeof(sub), TR(STR_SLOT_CARD_DNS_LINE),
                          d1, sp->proxy_enable ? TR(STR_SLOT_CARD_PROXY_MARK) : "");
-                font12_draw_line(GFX_TOP, x + 6, y + 58, w - 12, RGB8(103, 232, 249), sub);
+                ui_c2d_draw_line(x + 6, y + 57, w - 12, UI_FONT_XS, th->text_cyan, sub);
             } else if (sp->proxy_enable) {
                 snprintf(sub, sizeof(sub), TR(STR_SLOT_CARD_PROXY_LINE),
                          sp->proxy_host, (unsigned)sp->proxy_port);
-                font12_draw_line(GFX_TOP, x + 6, y + 58, w - 12, COL_TEXT_WARN, sub);
+                ui_c2d_draw_line(x + 6, y + 57, w - 12, UI_FONT_XS, th->text_warn, sub);
             } else {
                 snprintf(sub, sizeof(sub), TR(STR_SLOT_CARD_AUTO_MTU), (unsigned)sp->mtu);
-                font12_draw_line(GFX_TOP, x + 6, y + 58, w - 12, COL_TEXT_MUTED, sub);
+                ui_c2d_draw_line(x + 6, y + 57, w - 12, UI_FONT_XS, th->text_muted, sub);
             }
         } else {
-            font12_draw_line(GFX_TOP, x + 6, y + 31, w - 12, COL_TEXT_MUTED, TR(STR_SLOT_CARD_EMPTY));
-            font12_draw_line(GFX_TOP, x + 6, y + 50, w - 12, RGB8(100, 116, 139), TR(STR_SLOT_CARD_EMPTY_HINT));
+            ui_c2d_draw_line(x + 6, y + 30, w - 12, UI_FONT_SM, th->text_muted, TR(STR_SLOT_CARD_EMPTY));
+            ui_c2d_draw_line(x + 6, y + 49, w - 12, UI_FONT_XS, th->text_muted, TR(STR_SLOT_CARD_EMPTY_HINT));
         }
     }
 }
@@ -279,34 +265,35 @@ static void draw_top_log_line(void) {
     if (s_log_count > 0) {
         const UiLogEntry *last = &s_logs[s_log_count - 1];
         u32 lc = log_level_color(last->level);
-        fb_fill_rect(GFX_TOP, 18, 215, 5, 5, lc);
-        font12_draw_line(GFX_TOP, 28, 211, 354, lc, last->text);
+        ui_c2d_fill_rect(18, 215, 5, 5, lc);
+        ui_c2d_draw_line(28, 210, 354, UI_FONT_XS, lc, last->text);
     }
 }
 
 /* Multi-line scrollable log card (newest line at bottom) */
-static void draw_top_log_card(int x, int y, int w, int h, int max_lines) {
-    fb_draw_card(GFX_TOP, x, y, w, h, COL_CARD_BG, COL_CARD_BD);
-    fb_fill_rect(GFX_TOP, x + 1, y + 1, w - 2, 16, RGB8(30, 38, 54));
-    font12_draw_line(GFX_TOP, x + 8, y + 3, 140, COL_TEXT_INFO, TR(STR_LOG_CARD_TITLE));
+static void draw_top_log_card(float x, float y, float w, float h, int max_lines) {
+    const UiTheme *th = ui_c2d_theme();
+    ui_c2d_draw_card(x, y, w, h, th->card_bg, th->card_bd);
+    ui_c2d_fill_rect(x + 1, y + 1, w - 2, 16, th->card_hdr_bg);
+    ui_c2d_draw_line(x + 8, y + 2, 140, UI_FONT_XS, th->text_info, TR(STR_LOG_CARD_TITLE));
 
     const char *file_tag = s_log_file_ok ? TR(STR_LOG_TAG_FILE_OK) : TR(STR_LOG_TAG_SCREEN_ONLY);
-    int fw = font12_measure_text(file_tag);
-    font12_draw_line(GFX_TOP, x + w - fw - 8, y + 3, fw + 4,
-                     s_log_file_ok ? COL_TEXT_MUTED : COL_TEXT_WARN, file_tag);
+    float fw = ui_c2d_measure_text(file_tag, UI_FONT_XS);
+    ui_c2d_draw_line(x + w - fw - 8, y + 2, fw + 4, UI_FONT_XS,
+                     s_log_file_ok ? th->text_muted : th->text_warn, file_tag);
 
-    int show = (s_log_count < max_lines) ? s_log_count : max_lines;
-    int start = s_log_count - show;
-    int row_y0 = y + 20;
+    int show   = (s_log_count < max_lines) ? s_log_count : max_lines;
+    int start  = s_log_count - show;
+    float row_y0 = y + 19.0f;
     for (int i = 0; i < show; i++) {
         const UiLogEntry *le = &s_logs[start + i];
         u32 lc = log_level_color(le->level);
-        int ry = row_y0 + i * 14;
-        fb_fill_rect(GFX_TOP, x + 8, ry + 4, 4, 4, lc);
-        font12_draw_line(GFX_TOP, x + 16, ry, w - 24, lc, le->text);
+        float ry = row_y0 + i * 14.0f;
+        ui_c2d_fill_rect(x + 8, ry + 5, 4, 4, lc);
+        ui_c2d_draw_line(x + 16, ry, w - 24, UI_FONT_XS, lc, le->text);
     }
     if (show == 0) {
-        font12_draw_line(GFX_TOP, x + 10, row_y0 + 4, w - 20, COL_TEXT_MUTED, TR(STR_LOG_EMPTY));
+        ui_c2d_draw_line(x + 10, row_y0 + 4, w - 20, UI_FONT_XS, th->text_muted, TR(STR_LOG_EMPTY));
     }
 }
 
@@ -320,70 +307,68 @@ static const UiEntry *selected_entry(const UiMainState *st) {
 }
 
 static void draw_main_top(const UiMainState *st) {
+    const UiTheme *th = ui_c2d_theme();
     draw_top_header_bar(st);
 
     /* Upper Detail Card (x=10, y=30, w=380, h=94) */
-    fb_draw_card(GFX_TOP, 10, 30, 380, 94, COL_CARD_BG,
-                 (st && st->moving) ? COL_AMBER_BD : COL_CARD_BD);
+    ui_c2d_draw_card(10, 30, 380, 94, th->card_bg,
+                     (st && st->moving) ? th->amber_bd : th->card_bd);
 
     const UiEntry *e = selected_entry(st);
     if (e) {
         const WifiProfile *p = &e->profile;
         bool is_utf8 = profiles_has_non_ascii(p->ssid, p->ssid_len);
 
-        /* Row 1 (y=36): Source / move-target badge + SSID + right badges */
+        /* Row 1 (y=35): Source / move-target badge + SSID + right badges */
         char src_lbl[24];
-        int badge_w = 48;
+        float badge_w = 48.0f;
         if (st->moving) {
-            badge_w = 56;
+            badge_w = 56.0f;
             if (st->selected < WIFI_SLOT_COUNT) {
                 snprintf(src_lbl, sizeof(src_lbl), TR(STR_BADGE_MOVE_SLOT), st->selected + 1);
             } else {
                 snprintf(src_lbl, sizeof(src_lbl), TR(STR_BADGE_MOVE_SD), st->selected + 1);
             }
-            draw_badge(GFX_TOP, 18, 35, badge_w, 16, COL_AMBER_BG, COL_AMBER_BD,
-                       RGB8(255, 255, 255), src_lbl);
+            ui_c2d_draw_badge(18, 35, badge_w, 16, th->amber_bg, th->amber_bd, th->badge_text, src_lbl);
         } else if (e->slot >= 0) {
             snprintf(src_lbl, sizeof(src_lbl), TR(STR_BADGE_SLOT_DETAIL), e->slot + 1);
-            draw_badge(GFX_TOP, 18, 35, badge_w, 16, COL_GREEN_BG, COL_GREEN_BD,
-                       RGB8(255, 255, 255), src_lbl);
+            ui_c2d_draw_badge(18, 35, badge_w, 16, th->green_bg, th->green_bd, th->badge_text, src_lbl);
         } else {
-            draw_badge(GFX_TOP, 18, 35, badge_w, 16, RGB8(45, 58, 84), COL_BLUE_BD,
-                       RGB8(255, 255, 255), TR(STR_BADGE_SD_BACKUP));
+            ui_c2d_draw_badge(18, 35, badge_w, 16, th->badge_sd_bg, th->blue_bd,
+                              th->badge_sd_text, TR(STR_BADGE_SD_BACKUP));
         }
 
-        int rx = 382;
+        float rx = 382.0f;
         char blen[16];
         snprintf(blen, sizeof(blen), "%u/32B", (unsigned)p->ssid_len);
-        int bw = font12_measure_text(blen);
+        float bw = ui_c2d_measure_text(blen, UI_FONT_XS);
         rx -= bw;
-        font12_draw_line(GFX_TOP, rx, 37, bw + 2, COL_TEXT_MUTED, blen);
+        ui_c2d_draw_line(rx, 36, bw + 2, UI_FONT_XS, th->text_muted, blen);
 
         if (p->proxy_enable) {
-            rx -= 44;
-            draw_badge(GFX_TOP, rx, 35, 40, 15, COL_AMBER_BG, COL_AMBER_BD,
-                       RGB8(255, 255, 255), TR(STR_BADGE_PROXY));
+            rx -= 44.0f;
+            ui_c2d_draw_badge(rx, 35, 40, 15, th->amber_bg, th->amber_bd, th->badge_text, TR(STR_BADGE_PROXY));
         }
-        rx -= 44;
-        draw_badge(GFX_TOP, rx, 35, 40, 15,
-                   is_utf8 ? RGB8(14, 116, 144) : RGB8(30, 41, 59),
-                   is_utf8 ? RGB8(103, 232, 249) : RGB8(71, 85, 105),
-                   RGB8(255, 255, 255), is_utf8 ? "UTF-8" : "ASCII");
+        rx -= 44.0f;
+        ui_c2d_draw_badge(rx, 35, 40, 15,
+                          is_utf8 ? th->badge_utf8_bg : th->badge_ascii_bg,
+                          is_utf8 ? th->badge_utf8_bd : th->badge_ascii_bd,
+                          th->badge_text, is_utf8 ? "UTF-8" : "ASCII");
 
-        int ssid_x = 18 + badge_w + 6;
-        font12_draw_line(GFX_TOP, ssid_x, 37, rx - ssid_x - 6, COL_TEXT_MAIN, (const char *)p->ssid);
+        float ssid_x = 18.0f + badge_w + 6.0f;
+        ui_c2d_draw_line(ssid_x, 36, rx - ssid_x - 6.0f, UI_FONT_MD, th->text_main, (const char *)p->ssid);
 
         /* Row 2 (y=55): Security + Plaintext Password */
         char pline[128];
         if (p->security == WIFI_SEC_OPEN) {
             snprintf(pline, sizeof(pline), TR(STR_DETAIL_SEC_OPEN),
                      wifi_security_to_string(p->security));
-            font12_draw_line(GFX_TOP, 18, 55, 364, COL_TEXT_INFO, pline);
+            ui_c2d_draw_line(18, 55, 364, UI_FONT_SM, th->text_info, pline);
         } else {
             snprintf(pline, sizeof(pline), TR(STR_DETAIL_SEC_PASS),
                      wifi_security_short_name(p->security),
                      p->password[0] ? p->password : TR(STR_VAL_EMPTY));
-            font12_draw_line(GFX_TOP, 18, 55, 364, COL_TEXT_WARN, pline);
+            ui_c2d_draw_line(18, 55, 364, UI_FONT_SM, th->text_warn, pline);
         }
 
         /* Row 3 (y=73): IP + DNS */
@@ -399,17 +384,17 @@ static void draw_main_top(const UiMainState *st) {
             snprintf(nline, sizeof(nline), TR(STR_DETAIL_IP_MANUAL_DNS),
                      p->dhcp ? "DHCP" : ip_s, d1_s, d2_s);
         }
-        font12_draw_line(GFX_TOP, 18, 73, 364, COL_TEXT_SUB, nline);
+        ui_c2d_draw_line(18, 73, 364, UI_FONT_SM, th->text_sub, nline);
 
-        /* Row 4 (y=91): Progress bar / Move status / Proxy + MTU (no redundant key legend) */
+        /* Row 4 (y=91): Progress bar / Move status / Proxy + MTU */
         if (st->busy_banner && st->busy_banner[0] != '\0') {
-            fb_draw_card(GFX_TOP, 16, 90, 368, 26, RGB8(24, 36, 56), COL_BLUE_BD);
-            font12_draw_line(GFX_TOP, 22, 97, 222, COL_TEXT_WARN, st->busy_banner);
-            fb_draw_progress(GFX_TOP, 248, 97, 130, 12, st->busy_progress,
-                             RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
+            ui_c2d_draw_card(16, 90, 368, 26, th->banner_bg, th->blue_bd);
+            ui_c2d_draw_line(22, 96, 222, UI_FONT_SM, th->text_warn, st->busy_banner);
+            ui_c2d_draw_progress(248, 97, 130, 12, st->busy_progress,
+                                 th->prog_fg, th->prog_bg, th->prog_bd);
         } else if (st->moving) {
-            fb_draw_card(GFX_TOP, 16, 90, 368, 26, RGB8(66, 38, 14), COL_AMBER_BD);
-            font12_draw_line(GFX_TOP, 24, 97, 352, COL_TEXT_WARN, TR(STR_DETAIL_MOVING_HINT));
+            ui_c2d_draw_card(16, 90, 368, 26, th->move_banner_bg, th->amber_bd);
+            ui_c2d_draw_line(24, 96, 352, UI_FONT_SM, th->text_warn, TR(STR_DETAIL_MOVING_HINT));
         } else {
             char mline[144];
             if (p->proxy_enable) {
@@ -417,26 +402,26 @@ static void draw_main_top(const UiMainState *st) {
                          p->proxy_host, (unsigned)p->proxy_port,
                          p->proxy_auth ? TR(STR_DETAIL_PROXY_AUTH_TAG) : "",
                          (unsigned)p->mtu);
-                font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_WARN, mline);
+                ui_c2d_draw_line(18, 94, 364, UI_FONT_SM, th->text_warn, mline);
             } else if (!p->dhcp) {
                 char sub_s[16], gw_s[16];
                 profiles_format_ipv4(p->subnet, sub_s);
                 profiles_format_ipv4(p->gateway, gw_s);
                 snprintf(mline, sizeof(mline), TR(STR_DETAIL_STATIC_NET),
                          sub_s, gw_s, (unsigned)p->mtu);
-                font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_MUTED, mline);
+                ui_c2d_draw_line(18, 94, 364, UI_FONT_SM, th->text_muted, mline);
             } else {
                 snprintf(mline, sizeof(mline), TR(STR_DETAIL_PROXY_OFF), (unsigned)p->mtu);
-                font12_draw_line(GFX_TOP, 18, 95, 364, COL_TEXT_MUTED, mline);
+                ui_c2d_draw_line(18, 94, 364, UI_FONT_SM, th->text_muted, mline);
             }
         }
     } else {
         if (st && st->busy_banner && st->busy_banner[0] != '\0') {
-            font12_draw_line(GFX_TOP, 22, 56, 356, COL_TEXT_WARN, st->busy_banner);
-            fb_draw_progress(GFX_TOP, 22, 78, 356, 14, st->busy_progress,
-                             RGB8(56, 189, 248), RGB8(34, 40, 52), RGB8(70, 82, 105));
+            ui_c2d_draw_line(22, 56, 356, UI_FONT_SM, th->text_warn, st->busy_banner);
+            ui_c2d_draw_progress(22, 78, 356, 14, st->busy_progress,
+                                 th->prog_fg, th->prog_bg, th->prog_bd);
         } else {
-            font12_draw_text(GFX_TOP, 22, 54, 356, COL_TEXT_MUTED, TR(STR_MAIN_EMPTY_TOP));
+            ui_c2d_draw_text_wrapped(22, 52, 356, UI_FONT_SM, 16.0f, th->text_muted, TR(STR_MAIN_EMPTY_TOP));
         }
     }
 
@@ -446,145 +431,160 @@ static void draw_main_top(const UiMainState *st) {
 
 /* ============================================================================
  * Main Screen Bottom (320 x 240):
- *   Compact Unified Priority List (positions 1..3 = NAND slots, 4+ = SD backups)
- *   + 3 Dedicated Touch Buttons + 1-Line Key Legend
+ *   Unified Priority List with Header (Title + Font Source + Dark/Light Pill)
+ *   + 4 Dedicated Touch Buttons + 1-Line Key Legend
  * ============================================================================ */
 static void draw_main_bottom(const UiMainState *st) {
-    fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
+    const UiTheme *th = ui_c2d_theme();
 
-    /* 1. Unified Priority List Card (x=8, y=8, w=304, h=172 -> 7 rows) */
-    fb_draw_card(GFX_BOTTOM, 8, 8, 304, 172, COL_CARD_BG, COL_CARD_BD);
-
-    int total = st ? st->count : 0;
-    int sel   = st ? st->selected : 0;
+    int total   = st ? st->count : 0;
+    int sel     = st ? st->selected : 0;
     bool moving = st && st->moving;
     if (sel < 0) sel = 0;
     if (total > 0 && sel >= total) sel = total - 1;
 
+    /* 1. Unified Priority List Card (x=8, y=6, w=304, h=174) */
+    ui_c2d_draw_card(8, 6, 304, 174, th->card_bg, th->card_bd);
+    ui_c2d_fill_rect(9, 7, 302, 19, th->card_hdr_bg);
+    ui_c2d_fill_rect(9, 26, 302, 1, th->card_bd);
+
+    char hdr_lbl[48];
+    snprintf(hdr_lbl, sizeof(hdr_lbl), TR(STR_LIST_HEADER_TITLE), total);
+    ui_c2d_draw_line(14, 9, 186, UI_FONT_XS, th->text_info, hdr_lbl);
+
+    /* Font source diagnostic pill (SYS / SD / ROM) */
+    ui_c2d_draw_badge(206, 8, 40, 16, th->badge_sd_bg, th->card_bd,
+                      th->badge_sd_text, ui_c2d_font_source_label());
+
+    /* Interactive Dark / Light Theme toggle pill */
+    const char *theme_lbl = TR(ui_c2d_get_theme() == UI_THEME_LIGHT ? STR_THEME_LIGHT : STR_THEME_DARK);
+    ui_c2d_draw_badge(250, 8, 58, 16,
+                      moving ? th->dim_bg : th->btn_bg,
+                      moving ? th->dim_bd : th->blue_bd,
+                      moving ? th->text_muted : th->btn_text, theme_lbl);
+
     if (total == 0) {
-        font12_draw_centered(GFX_BOTTOM, 12, 20, 296, 148, COL_TEXT_MUTED, TR(STR_MAIN_EMPTY_BOT));
+        ui_c2d_draw_centered(12, 32, 296, 140, UI_FONT_SM, th->text_muted, TR(STR_MAIN_EMPTY_BOT));
     } else {
         int start = calc_scroll_start(sel, total, MAIN_LIST_ROWS);
         bool has_scroll = (total > MAIN_LIST_ROWS);
-        int row_w = has_scroll ? 290 : 296;
+        float row_w = has_scroll ? 290.0f : 296.0f;
 
         for (int row = 0; row < MAIN_LIST_ROWS; row++) {
             int idx = start + row;
             if (idx >= total) break;
-            int y = 13 + row * 23;
+            float y = 29.0f + row * 24.0f;
             bool is_sel = (idx == sel);
             const UiEntry *e = &st->entries[idx];
             const WifiProfile *p = &e->profile;
 
-            u32 sel_bg = moving ? COL_AMBER_BG : COL_BLUE_BG;
-            u32 sel_bd = moving ? COL_AMBER_BD : COL_BLUE_BD;
+            u32 sel_bg = moving ? th->amber_bg : th->blue_bg;
+            u32 sel_bd = moving ? th->amber_bd : th->blue_bd;
             if (is_sel) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, row_w, 22, sel_bg);
-                fb_fill_rect(GFX_BOTTOM, 12, y, 3, 22, sel_bd);
+                ui_c2d_fill_rect(12, y, row_w, 23, sel_bg);
+                ui_c2d_fill_rect(12, y, 3, 23, sel_bd);
             } else if (row & 1) {
-                fb_fill_rect(GFX_BOTTOM, 12, y, row_w, 22, COL_CARD_ALT);
+                ui_c2d_fill_rect(12, y, row_w, 23, th->card_alt);
             }
 
             /* Subtle separator line between slot area (positions 1..3) and SD backups (4+) */
             if (idx == WIFI_SLOT_COUNT && row > 0) {
-                fb_fill_rect(GFX_BOTTOM, 12, y - 1, row_w, 1, COL_BLUE_BD);
+                ui_c2d_fill_rect(12, y - 1, row_w, 1, th->blue_bd);
             }
 
             char tag[24];
             if (e->slot >= 0) {
                 snprintf(tag, sizeof(tag), TR(STR_BADGE_SLOT_ROW), e->slot + 1);
-                draw_badge(GFX_BOTTOM, 17, y + 3, 32, 16,
-                           is_sel ? COL_GREEN_BG : RGB8(30, 64, 120),
-                           is_sel ? COL_GREEN_BD : COL_BLUE_BD,
-                           RGB8(255, 255, 255), tag);
+                ui_c2d_draw_badge(17, y + 3, 32, 16,
+                                  is_sel ? th->green_bg : th->badge_slot_idle_bg,
+                                  is_sel ? th->green_bd : th->blue_bd,
+                                  th->badge_text, tag);
             } else {
                 snprintf(tag, sizeof(tag), TR(STR_BADGE_SD_ROW), idx + 1);
-                draw_badge(GFX_BOTTOM, 17, y + 3, 32, 16,
-                           RGB8(42, 48, 66), RGB8(82, 96, 124),
-                           COL_TEXT_SUB, tag);
+                ui_c2d_draw_badge(17, y + 3, 32, 16,
+                                  th->badge_sd_bg, th->badge_sd_bd,
+                                  th->badge_sd_text, tag);
             }
 
-            int right_edge = 12 + row_w - 4;
-            int sec_w = 52;
-            int sec_x = right_edge - sec_w;
-            draw_badge(GFX_BOTTOM, sec_x, y + 3, sec_w, 16,
-                       is_sel ? RGB8(29, 78, 216) : RGB8(30, 41, 59),
-                       is_sel ? COL_BLUE_BD : RGB8(71, 85, 105),
-                       RGB8(255, 255, 255), wifi_security_short_name(p->security));
+            float right_edge = 12.0f + row_w - 4.0f;
+            float sec_w = 54.0f;
+            float sec_x = right_edge - sec_w;
+            ui_c2d_draw_badge(sec_x, y + 3, sec_w, 16,
+                              is_sel ? th->badge_sec_sel_bg : th->badge_sec_idle_bg,
+                              is_sel ? th->blue_bd : th->badge_sec_idle_bd,
+                              th->badge_text, wifi_security_short_name(p->security));
 
-            int tx_limit = sec_x - 4;
+            float tx_limit = sec_x - 4.0f;
             if (profiles_has_non_ascii(p->ssid, p->ssid_len)) {
-                int u_w = 32;
-                int u_x = tx_limit - u_w;
-                draw_badge(GFX_BOTTOM, u_x, y + 3, u_w, 16,
-                           RGB8(14, 116, 144), RGB8(103, 232, 249),
-                           RGB8(255, 255, 255), "UTF8");
-                tx_limit = u_x - 4;
+                float u_w = 34.0f;
+                float u_x = tx_limit - u_w;
+                ui_c2d_draw_badge(u_x, y + 3, u_w, 16,
+                                  th->badge_utf8_bg, th->badge_utf8_bd, th->badge_text, "UTF8");
+                tx_limit = u_x - 4.0f;
             }
             if (p->proxy_enable) {
-                int p_w = 18;
-                int p_x = tx_limit - p_w;
-                draw_badge(GFX_BOTTOM, p_x, y + 3, p_w, 16,
-                           COL_AMBER_BG, COL_AMBER_BD, RGB8(255, 255, 255), TR(STR_BADGE_PROXY_SHORT));
-                tx_limit = p_x - 4;
+                float p_w = 18.0f;
+                float p_x = tx_limit - p_w;
+                ui_c2d_draw_badge(p_x, y + 3, p_w, 16,
+                                  th->amber_bg, th->amber_bd, th->badge_text, TR(STR_BADGE_PROXY_SHORT));
+                tx_limit = p_x - 4.0f;
             }
 
-            font12_draw_line(GFX_BOTTOM, 54, y + 5, tx_limit - 54,
-                             is_sel ? RGB8(255, 255, 255) : COL_TEXT_MAIN,
+            ui_c2d_draw_line(54, y + 4, tx_limit - 54.0f, UI_FONT_SM,
+                             is_sel ? th->row_sel_text : th->text_main,
                              (const char *)p->ssid);
         }
 
         if (has_scroll) {
-            int track_x = 305, track_y = 13, track_h = 160;
-            fb_fill_rect(GFX_BOTTOM, track_x, track_y, 3, track_h, RGB8(36, 44, 62));
-            int thumb_h = (track_h * MAIN_LIST_ROWS) / total;
-            if (thumb_h < 16) thumb_h = 16;
-            int thumb_y = track_y + ((track_h - thumb_h) * start) / (total - MAIN_LIST_ROWS);
-            fb_fill_rect(GFX_BOTTOM, track_x, thumb_y, 3, thumb_h, COL_BLUE_BD);
+            float track_x = 305.0f, track_y = 29.0f, track_h = 144.0f;
+            ui_c2d_fill_rect(track_x, track_y, 3, track_h, th->scroll_track);
+            float thumb_h = (track_h * MAIN_LIST_ROWS) / (float)total;
+            if (thumb_h < 18.0f) thumb_h = 18.0f;
+            float thumb_y = track_y + ((track_h - thumb_h) * (float)start) / (float)(total - MAIN_LIST_ROWS);
+            ui_c2d_fill_rect(track_x, thumb_y, 3, thumb_h, th->scroll_thumb);
         }
     }
 
     /* 2. Four Dedicated Touch Buttons (y=186..214, dimmed while moving) */
-    u32 dim_bg = RGB8(30, 34, 46), dim_bd = RGB8(52, 60, 78);
-    fb_draw_card(GFX_BOTTOM, 8, 186, 78, 28,
-                 moving ? dim_bg : COL_BLUE_BG, moving ? dim_bd : COL_BLUE_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 186, 78, 28,
-                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), TR(STR_BTN_NEW_WIFI));
+    ui_c2d_draw_card(8, 186, 78, 28,
+                     moving ? th->dim_bg : th->blue_bg, moving ? th->dim_bd : th->blue_bd);
+    ui_c2d_draw_centered(8, 186, 78, 28, UI_FONT_SM,
+                         moving ? th->text_muted : th->badge_text, TR(STR_BTN_NEW_WIFI));
 
-    fb_draw_card(GFX_BOTTOM, 90, 186, 72, 28,
-                 moving ? dim_bg : COL_PURPLE_BG, moving ? dim_bd : COL_PURPLE_BD);
-    font12_draw_centered(GFX_BOTTOM, 90, 186, 72, 28,
-                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), TR(STR_BTN_COPY_WIFI));
+    ui_c2d_draw_card(90, 186, 72, 28,
+                     moving ? th->dim_bg : th->purple_bg, moving ? th->dim_bd : th->purple_bd);
+    ui_c2d_draw_centered(90, 186, 72, 28, UI_FONT_SM,
+                         moving ? th->text_muted : th->badge_text, TR(STR_BTN_COPY_WIFI));
 
-    fb_draw_card(GFX_BOTTOM, 166, 186, 72, 28,
-                 moving ? dim_bg : COL_TEAL_BG, moving ? dim_bd : COL_TEAL_BD);
-    font12_draw_centered(GFX_BOTTOM, 166, 186, 72, 28,
-                         moving ? COL_TEXT_MUTED : RGB8(255, 255, 255), TR(STR_BTN_EDIT_DNS));
+    ui_c2d_draw_card(166, 186, 72, 28,
+                     moving ? th->dim_bg : th->teal_bg, moving ? th->dim_bd : th->teal_bd);
+    ui_c2d_draw_centered(166, 186, 72, 28, UI_FONT_SM,
+                         moving ? th->text_muted : th->badge_text, TR(STR_BTN_EDIT_DNS));
 
     char lang_buf[CTR_I18N_CODE_MAX];
     const char *lang_lbl = app_i18n_button_label(lang_buf, sizeof(lang_buf));
-    fb_draw_card(GFX_BOTTOM, 242, 186, 70, 28,
-                 moving ? dim_bg : COL_BTN_BG, moving ? dim_bd : COL_BLUE_BD);
-    font12_draw_centered(GFX_BOTTOM, 242, 186, 70, 28,
-                         moving ? COL_TEXT_MUTED : COL_TEXT_MAIN, lang_lbl);
+    ui_c2d_draw_card(242, 186, 70, 28,
+                     moving ? th->dim_bg : th->btn_bg, moving ? th->dim_bd : th->blue_bd);
+    ui_c2d_draw_centered(242, 186, 70, 28, UI_FONT_SM,
+                         moving ? th->text_muted : th->btn_text, lang_lbl);
 
     /* 3. Single Clean Physical Key Legend */
-    font12_draw_centered(GFX_BOTTOM, 2, 220, 316, 16, moving ? COL_TEXT_WARN : COL_TEXT_MUTED,
+    ui_c2d_draw_centered(2, 219, 316, 17, UI_FONT_XS, moving ? th->text_warn : th->text_muted,
                          moving ? TR(STR_LEGEND_MOVING) : TR(STR_LEGEND_MAIN));
 }
 
 void ui_render_main(const UiMainState *st) {
+    const UiTheme *th = ui_c2d_theme();
+    ui_c2d_frame_begin();
+    ui_c2d_scene_top(th->top_bg);
     draw_main_top(st);
+    ui_c2d_scene_bottom(th->bot_bg);
     draw_main_bottom(st);
-    gfxFlushBuffers();
-    gfxSwapBuffers();
+    ui_c2d_frame_end();
 }
 
 void ui_render_main_sync(const UiMainState *st) {
-    for (int i = 0; i < 2; i++) {
-        ui_render_main(st);
-        gspWaitForVBlank();
-    }
+    ui_render_main(st);
 }
 
 int ui_main_page_rows(void) {
@@ -594,10 +594,15 @@ int ui_main_page_rows(void) {
 UiTouchAction ui_hit_test_main(int tx, int ty, int count, int selected, int *out_row_idx) {
     if (out_row_idx) *out_row_idx = -1;
 
-    /* Unified list rows (y=13 .. 13 + 7*23) */
-    if (count > 0 && tx >= 12 && tx <= 304 && ty >= 13 && ty < 13 + MAIN_LIST_ROWS * 23) {
+    /* Theme toggle pill in list header (x=248..310, y=6..26) */
+    if (tx >= 248 && tx <= 310 && ty >= 6 && ty <= 26) {
+        return UI_ACT_THEME;
+    }
+
+    /* Unified list rows (y=29 .. 29 + 6*24) */
+    if (count > 0 && tx >= 12 && tx <= 304 && ty >= 29 && ty < 29 + MAIN_LIST_ROWS * 24) {
         int start = calc_scroll_start(selected, count, MAIN_LIST_ROWS);
-        int idx = start + (ty - 13) / 23;
+        int idx = start + (ty - 29) / 24;
         if (idx >= 0 && idx < count) {
             if (out_row_idx) *out_row_idx = idx;
             return UI_ACT_ROW;
@@ -616,15 +621,13 @@ UiTouchAction ui_hit_test_main(int tx, int ty, int count, int selected, int *out
 }
 
 /* ============================================================================
- * Modal Confirmation Dialog (Flicker-free double-buffered; message mirrored on top screen)
+ * Modal Confirmation Dialog (citro2d hardware-accelerated; mirrored on top screen)
  * ============================================================================ */
 bool ui_confirm(const UiMainState *st,
                 const char *title,
                 const char *line1,
                 const char *line2,
                 bool danger) {
-    int dirty = 2;
-
     while (aptMainLoop()) {
         hidScanInput();
         u32 kDown = hidKeysDown();
@@ -640,51 +643,46 @@ bool ui_confirm(const UiMainState *st,
         if (kDown & KEY_A) return true;
         if (kDown & (KEY_B | KEY_START)) return false;
 
-        if (dirty > 0) {
-            dirty--;
+        const UiTheme *th = ui_c2d_theme();
+        ui_c2d_frame_begin();
 
-            /* Top: header + dialog card + recent 4 log lines (no stray slot cards) */
-            draw_top_header_bar(st);
-            fb_draw_card(GFX_TOP, 10, 32, 380, 110, COL_CARD_BG,
-                         danger ? COL_RED_BD : COL_AMBER_BD);
-            fb_fill_rect(GFX_TOP, 11, 33, 378, 24, danger ? COL_RED_BG : COL_AMBER_BG);
-            font12_draw_centered(GFX_TOP, 11, 33, 378, 24, RGB8(255, 255, 255),
-                                 title ? title : TR(STR_CONFIRM_DEFAULT_TITLE));
-            if (line1) font12_draw_line(GFX_TOP, 20, 72, 360, COL_TEXT_MAIN, line1);
-            if (line2) font12_draw_line(GFX_TOP, 20, 96, 360, COL_TEXT_SUB, line2);
-            draw_top_log_card(10, 148, 380, 86, 4);
+        /* Top screen */
+        ui_c2d_scene_top(th->top_bg);
+        draw_top_header_bar(st);
+        ui_c2d_draw_card(10, 32, 380, 110, th->card_bg, danger ? th->red_bd : th->amber_bd);
+        ui_c2d_fill_rect(11, 33, 378, 24, danger ? th->red_bg : th->amber_bg);
+        ui_c2d_draw_centered(11, 33, 378, 24, UI_FONT_MD, th->badge_text,
+                             title ? title : TR(STR_CONFIRM_DEFAULT_TITLE));
+        if (line1) ui_c2d_draw_line(20, 72, 360, UI_FONT_SM, th->text_main, line1);
+        if (line2) ui_c2d_draw_line(20, 96, 360, UI_FONT_SM, th->text_sub, line2);
+        draw_top_log_card(10, 148, 380, 86, 4);
 
-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
-            fb_draw_card(GFX_BOTTOM, 16, 36, 288, 166, COL_CARD_BG,
-                         danger ? COL_RED_BD : COL_AMBER_BD);
-            fb_fill_rect(GFX_BOTTOM, 17, 37, 286, 26,
-                         danger ? COL_RED_BG : COL_AMBER_BG);
-            font12_draw_centered(GFX_BOTTOM, 17, 37, 286, 26,
-                                 RGB8(255, 255, 255), title ? title : TR(STR_CONFIRM_DEFAULT_TITLE));
+        /* Bottom screen */
+        ui_c2d_scene_bottom(th->bot_bg);
+        ui_c2d_draw_card(16, 36, 288, 166, th->card_bg, danger ? th->red_bd : th->amber_bd);
+        ui_c2d_fill_rect(17, 37, 286, 26, danger ? th->red_bg : th->amber_bg);
+        ui_c2d_draw_centered(17, 37, 286, 26, UI_FONT_MD, th->badge_text,
+                             title ? title : TR(STR_CONFIRM_DEFAULT_TITLE));
 
-            if (line1) font12_draw_line(GFX_BOTTOM, 26, 78, 268, COL_TEXT_MAIN, line1);
-            if (line2) font12_draw_line(GFX_BOTTOM, 26, 100, 268, COL_TEXT_SUB, line2);
+        if (line1) ui_c2d_draw_line(26, 78, 268, UI_FONT_SM, th->text_main, line1);
+        if (line2) ui_c2d_draw_line(26, 100, 268, UI_FONT_SM, th->text_sub, line2);
 
-            fb_draw_card(GFX_BOTTOM, 28, 148, 124, 34,
-                         danger ? COL_RED_BG : COL_GREEN_BG,
-                         danger ? COL_RED_BD : COL_GREEN_BD);
-            font12_draw_centered(GFX_BOTTOM, 28, 148, 124, 34, RGB8(255, 255, 255), TR(STR_BTN_CONFIRM_A));
+        ui_c2d_draw_card(28, 148, 124, 34,
+                         danger ? th->red_bg : th->green_bg,
+                         danger ? th->red_bd : th->green_bd);
+        ui_c2d_draw_centered(28, 148, 124, 34, UI_FONT_SM, th->badge_text, TR(STR_BTN_CONFIRM_A));
 
-            fb_draw_card(GFX_BOTTOM, 168, 148, 124, 34, COL_BTN_BG, COL_BTN_BD);
-            font12_draw_centered(GFX_BOTTOM, 168, 148, 124, 34, COL_TEXT_MAIN, TR(STR_BTN_CANCEL_B));
+        ui_c2d_draw_card(168, 148, 124, 34, th->btn_bg, th->btn_bd);
+        ui_c2d_draw_centered(168, 148, 124, 34, UI_FONT_SM, th->btn_text, TR(STR_BTN_CANCEL_B));
 
-            gfxFlushBuffers();
-            gfxSwapBuffers();
-        }
-        gspWaitForVBlank();
+        ui_c2d_frame_end();
     }
     return false;
 }
 
 /* ============================================================================
- * 3DS Software Keyboard (swkbd) — Full UTF-8 Plaintext + Anti-Flicker Restore
+ * 3DS Software Keyboard (swkbd) — Full UTF-8 Plaintext (no double-buffer hacks needed)
  * ============================================================================ */
-/* Set when a keyboard result is longer than the destination field (instead of silently "cancelling"). */
 static char s_kbd_err[96];
 
 static void flush_kbd_err_to_log(void) {
@@ -720,11 +718,6 @@ static bool prompt_swkbd_utf8(const char *hint,
     memset(raw_utf8, 0, sizeof(raw_utf8));
 
     SwkbdButton btn = swkbdInputText(&swkbd, raw_utf8, sizeof(raw_utf8));
-
-    /* Restore double buffering immediately after returning from swkbd applet. */
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-
     if (btn != SWKBD_BUTTON_CONFIRM) {
         return false;
     }
@@ -801,16 +794,21 @@ static void draw_dns_screens(const UiMainState *st,
                              int dns_scope,
                              int dns_cursor,
                              const DnsPresetList *dns_presets) {
+    const UiTheme *th = ui_c2d_theme();
+    ui_c2d_frame_begin();
+
+    /* Top screen */
+    ui_c2d_scene_top(th->top_bg);
     draw_top_header_and_slots(st, dns_scope);
 
-    fb_draw_card(GFX_TOP, 10, 112, 380, 122, COL_CARD_BG, COL_CARD_BD);
-    font12_draw_line(GFX_TOP, 18, 120, 364, COL_TEXT_INFO, TR(STR_DNS_HEADER_NOTE));
+    ui_c2d_draw_card(10, 112, 380, 122, th->card_bg, th->card_bd);
+    ui_c2d_draw_line(18, 119, 364, UI_FONT_XS, th->text_info, TR(STR_DNS_HEADER_NOTE));
 
     if (dns_presets && dns_presets->count > 0 && dns_cursor >= 0 && dns_cursor < (int)dns_presets->count) {
         const DnsPreset *dp = &dns_presets->items[dns_cursor];
         char l1[96], l2[96];
         snprintf(l1, sizeof(l1), TR(STR_DNS_SELECTED_PRESET), dp->name);
-        font12_draw_line(GFX_TOP, 18, 140, 364, COL_TEXT_MAIN, l1);
+        ui_c2d_draw_line(18, 139, 364, UI_FONT_SM, th->text_main, l1);
         if (dp->auto_dns) {
             snprintf(l2, sizeof(l2), "%s", TR(STR_DNS_DETAIL_AUTO));
         } else {
@@ -819,7 +817,7 @@ static void draw_dns_screens(const UiMainState *st,
             profiles_format_ipv4(dp->dns2, b2);
             snprintf(l2, sizeof(l2), TR(STR_DNS_DETAIL_MANUAL), b1, b2);
         }
-        font12_draw_line(GFX_TOP, 18, 158, 364, COL_TEXT_OK, l2);
+        ui_c2d_draw_line(18, 157, 364, UI_FONT_SM, th->text_ok, l2);
 
         char scope_txt[96];
         if (dns_scope == 3) {
@@ -827,33 +825,33 @@ static void draw_dns_screens(const UiMainState *st,
         } else {
             snprintf(scope_txt, sizeof(scope_txt), TR(STR_DNS_SCOPE_ONE), dns_scope + 1);
         }
-        font12_draw_line(GFX_TOP, 18, 178, 364, COL_TEXT_WARN, scope_txt);
+        ui_c2d_draw_line(18, 177, 364, UI_FONT_SM, th->text_warn, scope_txt);
     }
 
     draw_top_log_line();
 
-    /* Bottom screen: preset list uses the same 7-row geometry as the main list */
-    fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
-    fb_draw_card(GFX_BOTTOM, 8, 8, 304, 172, COL_CARD_BG, COL_CARD_BD);
+    /* Bottom screen */
+    ui_c2d_scene_bottom(th->bot_bg);
+    ui_c2d_draw_card(8, 8, 304, 172, th->card_bg, th->card_bd);
 
     int total = dns_presets ? (int)dns_presets->count : 0;
-    int start = calc_scroll_start(dns_cursor, total, MAIN_LIST_ROWS);
-    for (int r = 0; r < MAIN_LIST_ROWS; r++) {
+    int start = calc_scroll_start(dns_cursor, total, DNS_LIST_ROWS);
+    for (int r = 0; r < DNS_LIST_ROWS; r++) {
         int idx = start + r;
         if (idx >= total) break;
-        int y = 13 + r * 23;
+        float y = 13.0f + r * 23.0f;
         bool sel = (idx == dns_cursor);
         const DnsPreset *dp = &dns_presets->items[idx];
 
         if (sel) {
-            fb_fill_rect(GFX_BOTTOM, 12, y, 296, 22, COL_BLUE_BG);
-            fb_fill_rect(GFX_BOTTOM, 12, y, 3, 22, COL_BLUE_BD);
+            ui_c2d_fill_rect(12, y, 296, 22, th->blue_bg);
+            ui_c2d_fill_rect(12, y, 3, 22, th->blue_bd);
         } else if (r & 1) {
-            fb_fill_rect(GFX_BOTTOM, 12, y, 296, 22, COL_CARD_ALT);
+            ui_c2d_fill_rect(12, y, 296, 22, th->card_alt);
         }
 
-        font12_draw_line(GFX_BOTTOM, 18, y + 5, 158,
-                         sel ? RGB8(255, 255, 255) : COL_TEXT_MAIN, dp->name);
+        ui_c2d_draw_line(18, y + 4, 158, UI_FONT_SM,
+                         sel ? th->row_sel_text : th->text_main, dp->name);
 
         char ipinfo[36];
         if (dp->auto_dns) {
@@ -863,21 +861,20 @@ static void draw_dns_screens(const UiMainState *st,
             profiles_format_ipv4(dp->dns1, d1);
             snprintf(ipinfo, sizeof(ipinfo), "%s", d1);
         }
-        int iw = font12_measure_text(ipinfo);
-        font12_draw_line(GFX_BOTTOM, 302 - iw, y + 5, iw + 2,
-                         sel ? RGB8(255, 255, 255) : COL_TEXT_OK, ipinfo);
+        float iw = ui_c2d_measure_text(ipinfo, UI_FONT_SM);
+        ui_c2d_draw_line(302.0f - iw, y + 4, iw + 2.0f, UI_FONT_SM,
+                         sel ? th->row_sel_text : th->text_ok, ipinfo);
     }
 
-    fb_draw_card(GFX_BOTTOM, 8, 186, 148, 28, COL_BLUE_BG, COL_BLUE_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 186, 148, 28, RGB8(255, 255, 255), TR(STR_BTN_DNS_ADD));
+    ui_c2d_draw_card(8, 186, 148, 28, th->blue_bg, th->blue_bd);
+    ui_c2d_draw_centered(8, 186, 148, 28, UI_FONT_SM, th->badge_text, TR(STR_BTN_DNS_ADD));
 
-    fb_draw_card(GFX_BOTTOM, 164, 186, 148, 28, COL_BTN_BG, COL_BTN_BD);
-    font12_draw_centered(GFX_BOTTOM, 164, 186, 148, 28, COL_TEXT_MAIN, TR(STR_BTN_BACK_MAIN));
+    ui_c2d_draw_card(164, 186, 148, 28, th->btn_bg, th->btn_bd);
+    ui_c2d_draw_centered(164, 186, 148, 28, UI_FONT_SM, th->btn_text, TR(STR_BTN_BACK_MAIN));
 
-    font12_draw_centered(GFX_BOTTOM, 2, 220, 316, 16, COL_TEXT_MUTED, TR(STR_LEGEND_DNS));
+    ui_c2d_draw_centered(2, 219, 316, 17, UI_FONT_XS, th->text_muted, TR(STR_LEGEND_DNS));
 
-    gfxFlushBuffers();
-    gfxSwapBuffers();
+    ui_c2d_frame_end();
 }
 
 void ui_run_dns_screen(UiMainState *st,
@@ -887,20 +884,13 @@ void ui_run_dns_screen(UiMainState *st,
                        void *user_ctx) {
     int dns_scope  = (initial_scope >= 0 && initial_scope <= 3) ? initial_scope : 3;
     int dns_cursor = 0;
-    int dirty      = 2;
-
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
 
     while (aptMainLoop()) {
         if (dns_presets && dns_cursor >= (int)dns_presets->count && dns_presets->count > 0) {
             dns_cursor = (int)dns_presets->count - 1;
         }
 
-        if (dirty > 0) {
-            dirty--;
-            draw_dns_screens(st, dns_scope, dns_cursor, dns_presets);
-        }
+        draw_dns_screens(st, dns_scope, dns_cursor, dns_presets);
 
         hidScanInput();
         u32 kDown = hidKeysDown();
@@ -908,13 +898,13 @@ void ui_run_dns_screen(UiMainState *st,
         if (kDown & KEY_TOUCH) {
             touchPosition tp;
             hidTouchRead(&tp);
-            if (tp.px >= 12 && tp.px <= 308 && tp.py >= 13 && tp.py < 13 + MAIN_LIST_ROWS * 23 &&
+            if (tp.px >= 12 && tp.px <= 308 && tp.py >= 13 && tp.py < 13 + DNS_LIST_ROWS * 23 &&
                 dns_presets && dns_presets->count > 0) {
-                int start = calc_scroll_start(dns_cursor, (int)dns_presets->count, MAIN_LIST_ROWS);
+                int start = calc_scroll_start(dns_cursor, (int)dns_presets->count, DNS_LIST_ROWS);
                 int tapped = start + (tp.py - 13) / 23;
                 if (tapped >= 0 && tapped < (int)dns_presets->count) {
                     if (tapped == dns_cursor) kDown |= KEY_A;
-                    else { dns_cursor = tapped; dirty = 2; }
+                    else dns_cursor = tapped;
                 }
             } else if (tp.py >= 186 && tp.py <= 214) {
                 if (tp.px >= 8 && tp.px <= 156)        kDown |= KEY_X;
@@ -926,45 +916,31 @@ void ui_run_dns_screen(UiMainState *st,
 
         if (kDown & KEY_LEFT) {
             dns_scope = (dns_scope + 3) % 4;
-            dirty = 2;
         } else if (kDown & KEY_RIGHT) {
             dns_scope = (dns_scope + 1) % 4;
-            dirty = 2;
         } else if (dns_presets && dns_presets->count > 0) {
             if (kDown & KEY_UP) {
                 dns_cursor = (dns_cursor + (int)dns_presets->count - 1) % (int)dns_presets->count;
-                dirty = 2;
             } else if (kDown & KEY_DOWN) {
                 dns_cursor = (dns_cursor + 1) % (int)dns_presets->count;
-                dirty = 2;
             }
         }
 
         if (dispatch) {
             if ((kDown & KEY_A) && dns_presets && dns_presets->count > 0) {
                 dispatch(UI_DNS_APPLY, dns_scope, dns_cursor, user_ctx);
-                gfxSetDoubleBuffering(GFX_TOP, true);
-                gfxSetDoubleBuffering(GFX_BOTTOM, true);
-                dirty = 2;
             } else if (kDown & KEY_X) {
                 dispatch(UI_DNS_ADD, dns_scope, dns_cursor, user_ctx);
-                gfxSetDoubleBuffering(GFX_TOP, true);
-                gfxSetDoubleBuffering(GFX_BOTTOM, true);
                 if (dns_presets && dns_presets->count > 0) dns_cursor = (int)dns_presets->count - 1;
-                dirty = 2;
             } else if ((kDown & KEY_SELECT) && dns_presets && dns_presets->count > 0) {
                 dispatch(UI_DNS_DEL, dns_scope, dns_cursor, user_ctx);
-                dirty = 2;
             }
         }
-
-        gspWaitForVBlank();
     }
 }
 
 /* ============================================================================
  * 3-Tab Detailed Profile Editor (Basic / IP&DNS / Proxy&MTU)
- * No remark field (SSID is the sole name); password always shown in plaintext.
  * ============================================================================ */
 #define ED_TAB_BASIC 0
 #define ED_TAB_NET   1
@@ -992,37 +968,41 @@ static void draw_editor_screens(const WifiProfile *p,
                                 const char *custom_title,
                                 const char *cfg_svc,
                                 const char *err_msg) {
-    fb_fill_rect(GFX_TOP, 0, 0, 400, 240, COL_TOP_BG);
-    fb_fill_rect(GFX_TOP, 0, 0, 400, 24, COL_HEADER_BG);
+    const UiTheme *th = ui_c2d_theme();
+    ui_c2d_frame_begin();
+
+    /* Top screen */
+    ui_c2d_scene_top(th->top_bg);
+    ui_c2d_fill_rect(0, 0, 400, 24, th->header_bg);
     const char *hdr_title = (custom_title && custom_title[0])
                                 ? custom_title
                                 : (is_edit ? TR(STR_ED_TITLE_EDIT) : TR(STR_ED_TITLE_NEW));
-    font12_draw_line(GFX_TOP, 10, 6, 286, RGB8(255, 255, 255), hdr_title);
-    fb_draw_topbar_status(s_mcu_ready);
+    ui_c2d_draw_line(10, 5, 286, UI_FONT_SM, th->header_text, hdr_title);
+    ui_c2d_draw_topbar_status(s_mcu_ready);
 
-    fb_draw_card(GFX_TOP, 10, 30, 380, 134, COL_CARD_BG, COL_CARD_BD);
+    ui_c2d_draw_card(10, 30, 380, 134, th->card_bg, th->card_bd);
 
     char line[144];
     snprintf(line, sizeof(line), "SSID: %s  (%u/32B)",
              p->ssid_len > 0 ? (const char *)p->ssid : TR(STR_VAL_REQUIRED_UTF8), (unsigned)p->ssid_len);
-    font12_draw_line(GFX_TOP, 18, 37, 254, p->ssid_len > 0 ? COL_TEXT_MAIN : COL_TEXT_WARN, line);
+    ui_c2d_draw_line(18, 36, 254, UI_FONT_SM, p->ssid_len > 0 ? th->text_main : th->text_warn, line);
 
     char meta[48];
     snprintf(meta, sizeof(meta), TR(STR_ED_TOP_SVC), cfg_svc ? cfg_svc : "-");
-    font12_draw_line(GFX_TOP, 274, 37, 110, COL_TEXT_MUTED, meta);
+    ui_c2d_draw_line(274, 36, 110, UI_FONT_XS, th->text_muted, meta);
 
     snprintf(line, sizeof(line), TR(STR_DETAIL_SEC_PASS),
              wifi_security_short_name(p->security),
              p->security == WIFI_SEC_OPEN ? TR(STR_VAL_OPEN_NO_PASS) : (p->password[0] ? p->password : TR(STR_VAL_EMPTY)));
-    font12_draw_line(GFX_TOP, 18, 56, 364, COL_TEXT_WARN, line);
+    ui_c2d_draw_line(18, 55, 364, UI_FONT_SM, th->text_warn, line);
 
     if (p->ssid_len > 0 && profiles_has_non_ascii(p->ssid, p->ssid_len)) {
         char hex[96];
         format_hex_preview(p->ssid, p->ssid_len, hex, sizeof(hex));
         snprintf(line, sizeof(line), TR(STR_ED_TOP_UTF8_HEX), hex);
-        font12_draw_line(GFX_TOP, 18, 74, 364, RGB8(103, 232, 249), line);
+        ui_c2d_draw_line(18, 73, 364, UI_FONT_XS, th->text_cyan, line);
     } else {
-        font12_draw_line(GFX_TOP, 18, 74, 364, COL_TEXT_MUTED, TR(STR_ED_TOP_ASCII_HINT));
+        ui_c2d_draw_line(18, 73, 364, UI_FONT_XS, th->text_muted, TR(STR_ED_TOP_ASCII_HINT));
     }
 
     char ip_s[16], sub_s[16], gw_s[16], d1_s[16], d2_s[16];
@@ -1040,14 +1020,14 @@ static void draw_editor_screens(const WifiProfile *p,
     } else {
         snprintf(line, sizeof(line), TR(STR_ED_TOP_STATIC_IP), ip_s, sub_s, gw_s);
     }
-    font12_draw_line(GFX_TOP, 18, 92, 364, COL_TEXT_INFO, line);
+    ui_c2d_draw_line(18, 91, 364, UI_FONT_SM, th->text_info, line);
 
     if (!p->dhcp) {
         snprintf(line, sizeof(line), "DNS: %s%s%s",
                  p->auto_dns ? TR(STR_VAL_AUTO) : d1_s,
                  p->auto_dns ? "" : " / ",
                  p->auto_dns ? "" : d2_s);
-        font12_draw_line(GFX_TOP, 18, 109, 364, COL_TEXT_SUB, line);
+        ui_c2d_draw_line(18, 108, 364, UI_FONT_SM, th->text_sub, line);
     }
 
     if (p->proxy_enable) {
@@ -1056,53 +1036,53 @@ static void draw_editor_screens(const WifiProfile *p,
                  (unsigned)p->proxy_port,
                  p->proxy_auth ? (p->proxy_user[0] ? p->proxy_user : TR(STR_VAL_ON)) : TR(STR_VAL_OFF),
                  (unsigned)p->mtu);
-        font12_draw_line(GFX_TOP, 18, p->dhcp ? 111 : 126, 364, COL_TEXT_WARN, line);
+        ui_c2d_draw_line(18, p->dhcp ? 110 : 125, 364, UI_FONT_SM, th->text_warn, line);
     } else {
         snprintf(line, sizeof(line), TR(STR_ED_TOP_PROXY_OFF), (unsigned)p->mtu);
-        font12_draw_line(GFX_TOP, 18, p->dhcp ? 111 : 126, 364, COL_TEXT_MUTED, line);
+        ui_c2d_draw_line(18, p->dhcp ? 110 : 125, 364, UI_FONT_SM, th->text_muted, line);
     }
 
-    font12_draw_line(GFX_TOP, 18, 144, 364, COL_TEXT_OK, TR(STR_ED_TOP_SAVE_HINT));
+    ui_c2d_draw_line(18, 143, 364, UI_FONT_XS, th->text_ok, TR(STR_ED_TOP_SAVE_HINT));
 
-    fb_draw_card(GFX_TOP, 10, 170, 380, 62, COL_CARD_BG,
-                 (err_msg && err_msg[0]) ? COL_RED_BD : COL_CARD_BD);
+    ui_c2d_draw_card(10, 170, 380, 62, th->card_bg,
+                     (err_msg && err_msg[0]) ? th->red_bd : th->card_bd);
     if (err_msg && err_msg[0] != '\0') {
-        font12_draw_line(GFX_TOP, 18, 177, 364, COL_TEXT_ERR, TR(STR_ED_ERR_HEADER));
-        font12_draw_text(GFX_TOP, 18, 195, 364, COL_TEXT_WARN, err_msg);
+        ui_c2d_draw_line(18, 176, 364, UI_FONT_SM, th->text_err, TR(STR_ED_ERR_HEADER));
+        ui_c2d_draw_text_wrapped(18, 194, 364, UI_FONT_XS, 15.0f, th->text_warn, err_msg);
     } else {
-        font12_draw_text(GFX_TOP, 18, 177, 364, COL_TEXT_SUB, TR(STR_ED_HELP_TEXT));
+        ui_c2d_draw_text_wrapped(18, 176, 364, UI_FONT_XS, 16.0f, th->text_sub, TR(STR_ED_HELP_TEXT));
     }
 
     /* Bottom screen: 3 tabs + scrollable items + Save/Cancel */
-    fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, COL_BOT_BG);
+    ui_c2d_scene_bottom(th->bot_bg);
 
     const char *tabs[3] = { TR(STR_ED_TAB_BASIC), TR(STR_ED_TAB_NET), TR(STR_ED_TAB_PROXY) };
     for (int t = 0; t < 3; t++) {
-        int tx = 8 + t * 103;
+        float tx = 8.0f + t * 103.0f;
         bool act = (t == tab);
-        fb_draw_card(GFX_BOTTOM, tx, 6, 98, 22,
-                     act ? COL_BLUE_BG : COL_BTN_BG,
-                     act ? COL_BLUE_BD : COL_BTN_BD);
-        font12_draw_centered(GFX_BOTTOM, tx, 6, 98, 22,
-                             act ? RGB8(255, 255, 255) : COL_TEXT_SUB, tabs[t]);
+        ui_c2d_draw_card(tx, 6, 98, 22,
+                         act ? th->blue_bg : th->btn_bg,
+                         act ? th->blue_bd : th->btn_bd);
+        ui_c2d_draw_centered(tx, 6, 98, 22, UI_FONT_SM,
+                             act ? th->badge_text : th->text_sub, tabs[t]);
     }
 
-    fb_draw_card(GFX_BOTTOM, 8, 32, 304, 150, COL_CARD_BG, COL_CARD_BD);
+    ui_c2d_draw_card(8, 32, 304, 150, th->card_bg, th->card_bd);
 
-    int cnt = ed_tab_count(tab);
+    int cnt   = ed_tab_count(tab);
     int start = calc_scroll_start(cursor, cnt, ED_VIS_ROWS);
 
     for (int r = 0; r < ED_VIS_ROWS; r++) {
         int idx = start + r;
         if (idx >= cnt) break;
-        int y = 37 + r * 23;
+        float y = 37.0f + r * 23.0f;
         bool is_cur = (idx == cursor);
 
         if (is_cur) {
-            fb_fill_rect(GFX_BOTTOM, 12, y, 296, 21, COL_BLUE_BG);
-            fb_fill_rect(GFX_BOTTOM, 12, y, 3, 21, COL_BLUE_BD);
+            ui_c2d_fill_rect(12, y, 296, 21, th->blue_bg);
+            ui_c2d_fill_rect(12, y, 3, 21, th->blue_bd);
         } else if (r & 1) {
-            fb_fill_rect(GFX_BOTTOM, 12, y, 296, 21, COL_CARD_ALT);
+            ui_c2d_fill_rect(12, y, 296, 21, th->card_alt);
         }
 
         const char *lbl = "";
@@ -1131,13 +1111,13 @@ static void draw_editor_screens(const WifiProfile *p,
             }
         } else if (tab == ED_TAB_NET) {
             switch (idx) {
-                case 0: lbl = TR(STR_ED_LBL_IP_MODE);  snprintf(val, sizeof(val), "< %s >", p->dhcp ? TR(STR_VAL_DHCP_AUTO) : TR(STR_VAL_STATIC_IP)); break;
+                case 0: lbl = TR(STR_ED_LBL_IP_MODE);   snprintf(val, sizeof(val), "< %s >", p->dhcp ? TR(STR_VAL_DHCP_AUTO) : TR(STR_VAL_STATIC_IP)); break;
                 case 1: lbl = TR(STR_ED_LBL_STATIC_IP); snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : ip_s); dimmed = p->dhcp; break;
-                case 2: lbl = TR(STR_ED_LBL_SUBNET);   snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : sub_s); dimmed = p->dhcp; break;
-                case 3: lbl = TR(STR_ED_LBL_GATEWAY);  snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : gw_s); dimmed = p->dhcp; break;
-                case 4: lbl = TR(STR_ED_LBL_DNS_MODE); snprintf(val, sizeof(val), "< %s >", p->auto_dns ? TR(STR_VAL_AUTO_OBTAIN) : TR(STR_VAL_MANUAL_SET)); break;
-                case 5: lbl = TR(STR_ED_LBL_DNS1);     snprintf(val, sizeof(val), "%s", p->auto_dns ? TR(STR_VAL_AUTO_BRACKET) : d1_s); dimmed = p->auto_dns; break;
-                case 6: lbl = TR(STR_ED_LBL_DNS2);     snprintf(val, sizeof(val), "%s", p->auto_dns ? TR(STR_VAL_AUTO_BRACKET) : d2_s); dimmed = p->auto_dns; break;
+                case 2: lbl = TR(STR_ED_LBL_SUBNET);    snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : sub_s); dimmed = p->dhcp; break;
+                case 3: lbl = TR(STR_ED_LBL_GATEWAY);   snprintf(val, sizeof(val), "%s", p->dhcp ? "<DHCP>" : gw_s); dimmed = p->dhcp; break;
+                case 4: lbl = TR(STR_ED_LBL_DNS_MODE);  snprintf(val, sizeof(val), "< %s >", p->auto_dns ? TR(STR_VAL_AUTO_OBTAIN) : TR(STR_VAL_MANUAL_SET)); break;
+                case 5: lbl = TR(STR_ED_LBL_DNS1);      snprintf(val, sizeof(val), "%s", p->auto_dns ? TR(STR_VAL_AUTO_BRACKET) : d1_s); dimmed = p->auto_dns; break;
+                case 6: lbl = TR(STR_ED_LBL_DNS2);      snprintf(val, sizeof(val), "%s", p->auto_dns ? TR(STR_VAL_AUTO_BRACKET) : d2_s); dimmed = p->auto_dns; break;
                 case 7:
                     lbl = TR(STR_ED_LBL_DNS_PRESET);
                     if (dns_presets && dns_presets->count > 0) {
@@ -1161,22 +1141,21 @@ static void draw_editor_screens(const WifiProfile *p,
             }
         }
 
-        font12_draw_line(GFX_BOTTOM, 18, y + 4, 78,
-                         is_cur ? RGB8(255, 255, 255) : COL_TEXT_SUB, lbl);
-        font12_draw_line(GFX_BOTTOM, 100, y + 4, 202,
-                         is_cur ? RGB8(255, 255, 255) : (dimmed ? COL_TEXT_MUTED : COL_TEXT_OK), val);
+        ui_c2d_draw_line(18, y + 3, 78, UI_FONT_SM,
+                         is_cur ? th->row_sel_text : th->text_sub, lbl);
+        ui_c2d_draw_line(100, y + 3, 202, UI_FONT_SM,
+                         is_cur ? th->row_sel_text : (dimmed ? th->text_muted : th->text_ok), val);
     }
 
-    fb_draw_card(GFX_BOTTOM, 8, 188, 148, 28, COL_GREEN_BG, COL_GREEN_BD);
-    font12_draw_centered(GFX_BOTTOM, 8, 188, 148, 28, RGB8(255, 255, 255), TR(STR_BTN_SAVE_START));
+    ui_c2d_draw_card(8, 188, 148, 28, th->green_bg, th->green_bd);
+    ui_c2d_draw_centered(8, 188, 148, 28, UI_FONT_SM, th->badge_text, TR(STR_BTN_SAVE_START));
 
-    fb_draw_card(GFX_BOTTOM, 164, 188, 148, 28, COL_BTN_BG, COL_BTN_BD);
-    font12_draw_centered(GFX_BOTTOM, 164, 188, 148, 28, COL_TEXT_MAIN, TR(STR_BTN_CANCEL_BACK));
+    ui_c2d_draw_card(164, 188, 148, 28, th->btn_bg, th->btn_bd);
+    ui_c2d_draw_centered(164, 188, 148, 28, UI_FONT_SM, th->btn_text, TR(STR_BTN_CANCEL_BACK));
 
-    font12_draw_centered(GFX_BOTTOM, 4, 220, 312, 16, COL_TEXT_MUTED, TR(STR_LEGEND_EDITOR));
+    ui_c2d_draw_centered(4, 219, 312, 17, UI_FONT_XS, th->text_muted, TR(STR_LEGEND_EDITOR));
 
-    gfxFlushBuffers();
-    gfxSwapBuffers();
+    ui_c2d_frame_end();
 }
 
 static void cycle_mtu(WifiProfile *p, int dir) {
@@ -1203,20 +1182,13 @@ bool ui_run_profile_editor(WifiProfile *profile,
     int cursor    = 0;
     int dns_pick  = (dns_presets && dns_presets->count > 1) ? 1 : 0;
     char err_msg[96] = {0};
-    int dirty     = 2;
-
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
 
     while (aptMainLoop()) {
         int cnt = ed_tab_count(tab);
         if (cursor >= cnt) cursor = cnt - 1;
 
-        if (dirty > 0) {
-            dirty--;
-            draw_editor_screens(&draft, tab, cursor, dns_pick, dns_presets,
-                                is_edit, custom_title, cfg_svc, err_msg);
-        }
+        draw_editor_screens(&draft, tab, cursor, dns_pick, dns_presets,
+                            is_edit, custom_title, cfg_svc, err_msg);
 
         hidScanInput();
         u32 kDown = hidKeysDown();
@@ -1228,7 +1200,7 @@ bool ui_run_profile_editor(WifiProfile *profile,
                 for (int t = 0; t < 3; t++) {
                     int tx = 8 + t * 103;
                     if (tp.px >= tx && tp.px <= tx + 98) {
-                        tab = t; cursor = 0; dirty = 2;
+                        tab = t; cursor = 0;
                     }
                 }
             } else if (tp.py >= 188 && tp.py <= 216) {
@@ -1239,53 +1211,46 @@ bool ui_run_profile_editor(WifiProfile *profile,
                 int tapped = start + (tp.py - 37) / 23;
                 if (tapped >= 0 && tapped < cnt) {
                     if (tapped == cursor) kDown |= KEY_A;
-                    else { cursor = tapped; dirty = 2; }
+                    else cursor = tapped;
                 }
             }
         }
 
-        if (kDown & KEY_L) { tab = (tab + 2) % 3; cursor = 0; dirty = 2; continue; }
-        if (kDown & KEY_R) { tab = (tab + 1) % 3; cursor = 0; dirty = 2; continue; }
+        if (kDown & KEY_L) { tab = (tab + 2) % 3; cursor = 0; continue; }
+        if (kDown & KEY_R) { tab = (tab + 1) % 3; cursor = 0; continue; }
         if (kDown & KEY_B) return false;
 
         if (kDown & KEY_UP) {
             cursor = (cursor + cnt - 1) % cnt;
-            dirty = 2;
         } else if (kDown & KEY_DOWN) {
             cursor = (cursor + 1) % cnt;
-            dirty = 2;
         } else if (kDown & (KEY_LEFT | KEY_RIGHT)) {
             int dir = (kDown & KEY_RIGHT) ? 1 : -1;
             if (tab == ED_TAB_BASIC && cursor == 1) {
                 draft.security = (dir > 0) ? wifi_security_next_ui(draft.security)
                                            : wifi_security_prev_ui(draft.security);
-                dirty = 2;
             } else if (tab == ED_TAB_NET) {
                 if (cursor == 0) {
                     draft.dhcp = !draft.dhcp;
                     if (!draft.dhcp && profiles_ipv4_is_zero(draft.subnet)) {
                         profiles_parse_ipv4("255.255.255.0", draft.subnet);
                     }
-                    dirty = 2;
                 } else if (cursor == 4) {
                     draft.auto_dns = !draft.auto_dns;
-                    dirty = 2;
                 } else if (cursor == 7 && dns_presets && dns_presets->count > 0) {
                     int n = (int)dns_presets->count;
                     dns_pick = (dns_pick + dir + n) % n;
-                    dirty = 2;
                 }
             } else if (tab == ED_TAB_PROXY) {
-                if (cursor == 0) { draft.proxy_enable = !draft.proxy_enable; dirty = 2; }
-                else if (cursor == 3 && draft.proxy_enable) { draft.proxy_auth = !draft.proxy_auth; dirty = 2; }
-                else if (cursor == 6) { cycle_mtu(&draft, dir); dirty = 2; }
+                if (cursor == 0) draft.proxy_enable = !draft.proxy_enable;
+                else if (cursor == 3 && draft.proxy_enable) draft.proxy_auth = !draft.proxy_auth;
+                else if (cursor == 6) cycle_mtu(&draft, dir);
             }
         } else if (kDown & KEY_START) {
             if (profiles_validate(&draft, err_msg, sizeof(err_msg))) {
                 *profile = draft;
                 return true;
             }
-            dirty = 2;
         } else if (kDown & KEY_A) {
             err_msg[0] = '\0';
             if (tab == ED_TAB_BASIC) {
@@ -1391,10 +1356,7 @@ bool ui_run_profile_editor(WifiProfile *profile,
                 snprintf(err_msg, sizeof(err_msg), "%s", s_kbd_err);
                 s_kbd_err[0] = '\0';
             }
-            dirty = 2;
         }
-
-        gspWaitForVBlank();
     }
 
     return false;

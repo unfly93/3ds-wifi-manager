@@ -18,12 +18,13 @@ typedef enum {
 } UiLogLevel;
 
 typedef enum {
-    UI_ACT_NONE = 0,
-    UI_ACT_NEW  = 1, /* [+ New] */
-    UI_ACT_COPY = 2, /* [Copy] */
-    UI_ACT_DNS  = 3, /* [DNS] */
-    UI_ACT_ROW  = 4, /* Tapped a row in the unified list; *out_row_idx holds its index */
-    UI_ACT_LANG = 5  /* Language switcher button */
+    UI_ACT_NONE  = 0,
+    UI_ACT_NEW   = 1, /* [+ New] */
+    UI_ACT_COPY  = 2, /* [Copy] */
+    UI_ACT_DNS   = 3, /* [DNS] */
+    UI_ACT_ROW   = 4, /* Tapped a row in the unified list; *out_row_idx holds its index */
+    UI_ACT_LANG  = 5, /* Language switcher button */
+    UI_ACT_THEME = 6  /* Dark / Light theme pill in bottom list header */
 } UiTouchAction;
 
 /* Actions dispatched from the dedicated Quick DNS screen */
@@ -58,15 +59,20 @@ typedef struct {
 
 typedef void (*UiDnsDispatchFn)(UiDnsOp op, int scope, int preset_idx, void *user_ctx);
 
-void ui_init(bool mcu_ready);
-void ui_log_init_file(void);
-void ui_log(UiLogLevel level, const char *fmt, ...);
-void ui_log_file(UiLogLevel level, const char *fmt, ...);
+void        ui_init(bool mcu_ready);
+void        ui_exit(void);
+void        ui_reload_font(void);
+const char *ui_font_source_label(void);
+void        ui_set_theme(int theme_id);
+int         ui_get_theme(void);
+void        ui_log_init_file(void);
+void        ui_log(UiLogLevel level, const char *fmt, ...);
+void        ui_log_file(UiLogLevel level, const char *fmt, ...);
 
-/* Render one frame to BOTH top & bottom backbuffers and swap. */
+/* Render one hardware-accelerated citro2d frame to top & bottom targets. */
 void ui_render_main(const UiMainState *st);
 
-/* Push identical frame into BOTH front & back buffers before a blocking op. */
+/* Render immediately before a blocking op (citro2d presents atomically). */
 void ui_render_main_sync(const UiMainState *st);
 
 /* Number of list rows visible on the bottom screen (used for L/R paging). */

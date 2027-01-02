@@ -6,10 +6,12 @@
 #include <string.h>
 #include <strings.h>
 
-static char s_pref_lang[CTR_I18N_CODE_MAX] = "auto";
+static char       s_pref_lang[CTR_I18N_CODE_MAX] = "auto";
+static AppThemeId s_theme                        = APP_THEME_DARK;
 
-static void load_pref_from_disk(void) {
+static void load_settings_from_disk(void) {
     snprintf(s_pref_lang, sizeof(s_pref_lang), "auto");
+    s_theme = APP_THEME_DARK;
 
     FILE *fp = fopen(APP_I18N_SETTINGS_PATH, "rb");
     if (!fp) return;
@@ -45,16 +47,24 @@ static void load_pref_from_disk(void) {
             ctr_i18n_normalize_code(j_lang->valuestring, s_pref_lang, sizeof(s_pref_lang));
         }
     }
+
+    const cJSON *j_theme = cJSON_GetObjectItem(root, "theme");
+    if (cJSON_IsString(j_theme) && strcasecmp(j_theme->valuestring, "light") == 0) {
+        s_theme = APP_THEME_LIGHT;
+    } else {
+        s_theme = APP_THEME_DARK;
+    }
     cJSON_Delete(root);
 }
 
-static bool save_pref_to_disk(const char *pref_lang) {
+static bool save_settings_to_disk(void) {
     profiles_ensure_dir(WIFI_MANAGER_DIR);
 
     cJSON *root = cJSON_CreateObject();
     if (!root) return false;
-    cJSON_AddNumberToObject(root, "version", 1);
-    cJSON_AddStringToObject(root, "language", (pref_lang && pref_lang[0]) ? pref_lang : "auto");
+    cJSON_AddNumberToObject(root, "version", 2);
+    cJSON_AddStringToObject(root, "language", s_pref_lang[0] ? s_pref_lang : "auto");
+    cJSON_AddStringToObject(root, "theme", (s_theme == APP_THEME_LIGHT) ? "light" : "dark");
 
     char *text = cJSON_Print(root);
     cJSON_Delete(root);
@@ -96,7 +106,7 @@ static bool save_pref_to_disk(const char *pref_lang) {
 
 void app_i18n_init(void) {
     ctr_i18n_init(&g_app_i18n_table, APP_I18N_OVERRIDE_DIR);
-    load_pref_from_disk();
+    load_settings_from_disk();
     app_i18n_apply(s_pref_lang);
 }
 
@@ -178,6 +188,21 @@ bool app_i18n_cycle_next(void) {
     }
     size_t next = (cur + 1u) % n;
     app_i18n_apply(options[next]);
-    save_pref_to_disk(s_pref_lang);
+    save_settings_to_disk();
     return true;
+}
+
+AppThemeId app_settings_get_theme(void) {
+    return s_theme;
+}
+
+void app_settings_set_theme(AppThemeId theme) {
+    s_theme = (theme == APP_THEME_LIGHT) ? APP_THEME_LIGHT : APP_THEME_DARK;
+    save_settings_to_disk();
+}
+
+AppThemeId app_settings_toggle_theme(void) {
+    s_theme = (s_theme == APP_THEME_DARK) ? APP_THEME_LIGHT : APP_THEME_DARK;
+    save_settings_to_disk();
+    return s_theme;
 }
